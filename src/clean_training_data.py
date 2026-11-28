@@ -15,6 +15,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -25,6 +26,75 @@ DEFAULT_OUT_DIR = Path("data/cleaned-training-data")
 
 MAX_VALID_SESSION_TS_NS = 24 * 3600 * 10**9  # 24h sentinel threshold
 INVALID_COMPOUNDS = {"UNKNOWN", "TEST_SOFT", "TEST_UNKNOWN", ""}
+
+# Canonical constructor_id -> list of historical team names referring to the same constructor lineage
+CONSTRUCTOR_ALIASES: dict[str, list[str]] = {
+    "alpine": ["Renault", "Alpine"],
+    "aston_martin": ["Force India", "Racing Point", "Aston Martin"],
+    "ferrari": ["Ferrari"],
+    "haas": ["Haas F1 Team"],
+    "mclaren": ["McLaren"],
+    "mercedes": ["Mercedes"],
+    "rb": ["Toro Rosso", "AlphaTauri", "RB"],
+    "red_bull": ["Red Bull Racing"],
+    "sauber": ["Sauber", "Alfa Romeo Racing", "Alfa Romeo", "Kick Sauber"],
+    "williams": ["Williams"],
+}
+
+
+def _slugify_constructor(name: str) -> str:
+    """Fallback slug generator if an unseen constructor name appears in future data."""
+    return re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
+
+
+def build_constructor_mapping(
+    tables_with_team_name: list[pd.DataFrame],
+) -> tuple[dict[str, list[str]], dict[str, str], list[str]]:
+    """Build (constructor_id -> names, team_name -> constructor_id, unmapped_names) across datasets."""
+    id_to_names: dict[str, list[str]] = {
+        cid: list(names) for cid, names in CONSTRUCTOR_ALIASES.items()
+    }
+    name_to_id: dict[str, str] = {}
+    for cid, names in id_to_names.items():
+        for name in names:
+            name_to_id[name] = cid
+
+    observed_names: set[str] = set()
+    for df in tables_with_team_name:
+        if "team_name" in df.columns:
+            vals = df["team_name"].dropna().astype(str).str.strip()
+            observed_names.update(v for v in vals.unique() if v)
+
+    unmapped_names: list[str] = []
+    for name in sorted(observed_names):
+        if name not in name_to_id:
+            cid = _slugify_constructor(name)
+            name_to_id[name] = cid
+            id_to_names.setdefault(cid, []).append(name)
+            unmapped_names.append(name)
+
+    # Keep only constructors present in the dataset (preserving ordered alias lists)
+    active_ids = {name_to_id[n] for n in observed_names}
+    active_id_to_names = {
+        cid: [n for n in names if n in observed_names]
+        for cid, names in sorted(id_to_names.items())
+        if cid in active_ids
+    }
+    return active_id_to_names, name_to_id, unmapped_names
+
+
+def _attach_constructor_id(df: pd.DataFrame, name_to_id: dict[str, str]) -> pd.DataFrame:
+    """Add or update constructor_id right after team_name."""
+    out = df.copy()
+    if "team_name" not in out.columns:
+        return out
+    mapped = out["team_name"].astype("string").str.strip().map(name_to_id).astype("string")
+    if "constructor_id" in out.columns:
+        out["constructor_id"] = mapped
+    else:
+        insert_pos = out.columns.get_loc("team_name") + 1
+        out.insert(insert_pos, "constructor_id", mapped)
+    return out
 
 
 def _empty_strings_to_na(df: pd.DataFrame, columns: list[str] | None = None) -> tuple[pd.DataFrame, dict[str, int]]:
@@ -79,8 +149,10 @@ def clean_sessions(sessions: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]
     return df, stats
 
 
-def clean_drivers(drivers: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Clean drivers.parquet: empty strings -> NA, deduplicate, sort."""
+def clean_drivers(
+    drivers: pd.DataFrame, constructor_name_to_id: dict[str, str]
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Clean drivers.parquet: empty strings -> NA, attach constructor_id, deduplicate, sort."""
     stats: dict[str, Any] = {"rows_in": int(len(drivers))}
     df = drivers.drop_duplicates(subset=["session_key", "driver_number"], keep="first").copy()
     stats["duplicates_dropped"] = int(len(drivers) - len(df))
@@ -88,13 +160,20 @@ def clean_drivers(drivers: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
     df, empty_replaced = _empty_strings_to_na(df)
     stats["empty_strings_to_na"] = empty_replaced
 
+    df = _attach_constructor_id(df, constructor_name_to_id)
+    stats["unique_constructors"] = int(df["constructor_id"].nunique(dropna=True))
+
     df = df.sort_values(["session_key", "driver_number"], kind="mergesort").reset_index(drop=True)
     stats["rows_out"] = int(len(df))
     return df, stats
 
 
-def clean_results(results: pd.DataFrame, drivers_clean: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Clean results.parquet: empty strings -> NA, backfill driver_id from drivers, sort."""
+def clean_results(
+    results: pd.DataFrame,
+    drivers_clean: pd.DataFrame,
+    constructor_name_to_id: dict[str, str],
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Clean results.parquet: empty strings -> NA, backfill driver_id from drivers, attach constructor_id, sort."""
     stats: dict[str, Any] = {"rows_in": int(len(results))}
     df = results.drop_duplicates(subset=["session_key", "driver_number"], keep="first").copy()
     stats["duplicates_dropped"] = int(len(results) - len(df))
@@ -111,6 +190,9 @@ def clean_results(results: pd.DataFrame, drivers_clean: pd.DataFrame) -> tuple[p
     df.loc[missing_id_mask, "driver_id"] = df.loc[missing_id_mask, "_drv_driver_id"]
     df = df.drop(columns=["_drv_driver_id"])
     stats["driver_id_backfilled"] = int(missing_id_mask.sum())
+
+    df = _attach_constructor_id(df, constructor_name_to_id)
+    stats["unique_constructors"] = int(df["constructor_id"].nunique(dropna=True))
 
     # Preserve nullable integer columns cleanly
     for col in [
@@ -538,9 +620,13 @@ def run_pipeline(raw_dir: Path, out_dir: Path, write_report: bool = True) -> dic
     track_status_raw = pd.read_parquet(raw_dir / "track_status.parquet")
     race_control_raw = pd.read_parquet(raw_dir / "race_control.parquet")
 
+    constructors_map, constructor_name_to_id, unmapped_constructors = build_constructor_mapping(
+        [drivers_raw, results_raw]
+    )
+
     sessions_clean, sessions_stats = clean_sessions(sessions_raw)
-    drivers_clean, drivers_stats = clean_drivers(drivers_raw)
-    results_clean, results_stats = clean_results(results_raw, drivers_clean)
+    drivers_clean, drivers_stats = clean_drivers(drivers_raw, constructor_name_to_id)
+    results_clean, results_stats = clean_results(results_raw, drivers_clean, constructor_name_to_id)
     stints_clean, stints_stats = clean_stints(stints_raw)
     laps_clean, laps_stats = clean_laps(laps_raw, stints_clean)
     pit_stops_clean, pit_stops_stats = clean_pit_stops(pit_stops_raw, drivers_clean, laps_clean)
@@ -564,8 +650,16 @@ def run_pipeline(raw_dir: Path, out_dir: Path, write_report: bool = True) -> dic
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "raw_dir": str(raw_dir),
         "out_dir": str(out_dir),
+        "constructors": {
+            "file": "constructors.json",
+            "count": len(constructors_map),
+            "unmapped_names_slugified": unmapped_constructors,
+        },
         "tables": {},
     }
+
+    constructors_path = out_dir / "constructors.json"
+    constructors_path.write_text(json.dumps(constructors_map, indent=2) + "\n", encoding="utf-8")
 
     for filename, (df_clean, stats) in tables.items():
         df_clean.to_parquet(out_dir / filename, index=False, compression="snappy")
@@ -590,6 +684,7 @@ def main() -> None:
     report = run_pipeline(args.raw_dir, args.out_dir, write_report=not args.no_report)
 
     print(f"Cleaned data written to: {args.out_dir}")
+    print(f"  constructors.json     : {report['constructors']['count']:>7,d} constructors")
     for fname, stats in report["tables"].items():
         print(f"  {fname:22s}: {stats['rows_in']:>7,d} -> {stats['rows_out']:>7,d} rows")
 
