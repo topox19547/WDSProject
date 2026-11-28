@@ -1,0 +1,833 @@
+{
+  "sessions": {
+    "label": "Session information",
+    "description": "One row per session: event, circuit, schedule and archive status.",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "year",
+        "type": "integer",
+        "unit": null,
+        "description": "Season.",
+        "derived": false
+      },
+      {
+        "name": "round",
+        "type": "integer",
+        "unit": null,
+        "description": "Round number. Testing events are round 0.",
+        "derived": false
+      },
+      {
+        "name": "event",
+        "type": "text",
+        "unit": null,
+        "description": "Event name.",
+        "derived": false
+      },
+      {
+        "name": "event_slug",
+        "type": "text",
+        "unit": null,
+        "description": "Event identifier within the season.",
+        "derived": false
+      },
+      {
+        "name": "official_event_name",
+        "type": "text",
+        "unit": null,
+        "description": "Official event name.",
+        "derived": false
+      },
+      {
+        "name": "circuit",
+        "type": "text",
+        "unit": null,
+        "description": "Circuit short name (F1).",
+        "derived": false
+      },
+      {
+        "name": "circuit_key",
+        "type": "integer",
+        "unit": null,
+        "description": "F1 circuit key.",
+        "derived": false
+      },
+      {
+        "name": "location",
+        "type": "text",
+        "unit": null,
+        "description": "Location.",
+        "derived": false
+      },
+      {
+        "name": "country",
+        "type": "text",
+        "unit": null,
+        "description": "Country.",
+        "derived": false
+      },
+      {
+        "name": "event_format",
+        "type": "text",
+        "unit": null,
+        "description": "conventional, sprint or testing.",
+        "derived": false
+      },
+      {
+        "name": "session",
+        "type": "text",
+        "unit": null,
+        "description": "Session name as published by F1.",
+        "derived": false
+      },
+      {
+        "name": "session_slug",
+        "type": "text",
+        "unit": null,
+        "description": "Session identifier within the event.",
+        "derived": false
+      },
+      {
+        "name": "session_kind",
+        "type": "text",
+        "unit": null,
+        "description": "practice, qualifying, sprint-qualifying, sprint, race, testing or other.",
+        "derived": false
+      },
+      {
+        "name": "scheduled_start_utc",
+        "type": "timestamp",
+        "unit": null,
+        "description": "Scheduled start (UTC).",
+        "derived": false
+      },
+      {
+        "name": "start_local",
+        "type": "text",
+        "unit": null,
+        "description": "Start in local time with offset, as published.",
+        "derived": false
+      },
+      {
+        "name": "status",
+        "type": "text",
+        "unit": null,
+        "description": "archived, missing or upcoming in this archive.",
+        "derived": false
+      },
+      {
+        "name": "stream_start_utc",
+        "type": "timestamp",
+        "unit": "UTC",
+        "description": "UTC instant of session time 0, derived from team radio timestamps.",
+        "derived": true
+      },
+      {
+        "name": "total_laps",
+        "type": "integer",
+        "unit": null,
+        "description": "Scheduled/final lap count for races and sprints.",
+        "derived": false
+      },
+      {
+        "name": "archive_path",
+        "type": "text",
+        "unit": null,
+        "description": "Folder of the session on F1's live timing archive.",
+        "derived": false
+      }
+    ]
+  },
+  "laps": {
+    "label": "Lap timing",
+    "description": "Lap and sector times, speed traps, pit in/out, position and tyre compound.",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "driver_number",
+        "type": "text",
+        "unit": null,
+        "description": "Car number.",
+        "derived": false
+      },
+      {
+        "name": "abbreviation",
+        "type": "text",
+        "unit": null,
+        "description": "Abbreviation.",
+        "derived": false
+      },
+      {
+        "name": "lap",
+        "type": "integer",
+        "unit": null,
+        "description": "Lap number.",
+        "derived": false
+      },
+      {
+        "name": "lap_time_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Lap time.",
+        "derived": false
+      },
+      {
+        "name": "s1_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Sector 1 time.",
+        "derived": false
+      },
+      {
+        "name": "s2_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Sector 2 time.",
+        "derived": false
+      },
+      {
+        "name": "s3_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Sector 3 time.",
+        "derived": false
+      },
+      {
+        "name": "lap_start_ns",
+        "type": "integer",
+        "unit": "ns (session time)",
+        "description": "Session time at lap start.",
+        "derived": false
+      },
+      {
+        "name": "lap_end_ns",
+        "type": "integer",
+        "unit": "ns (session time)",
+        "description": "Session time at lap end.",
+        "derived": false
+      },
+      {
+        "name": "pit_in_ns",
+        "type": "integer",
+        "unit": "ns (session time)",
+        "description": "Session time of pit entry on this lap.",
+        "derived": false
+      },
+      {
+        "name": "pit_out_ns",
+        "type": "integer",
+        "unit": "ns (session time)",
+        "description": "Session time of pit exit on this lap.",
+        "derived": false
+      },
+      {
+        "name": "position",
+        "type": "integer",
+        "unit": null,
+        "description": "Position at the end of the lap.",
+        "derived": false
+      },
+      {
+        "name": "speed_i1",
+        "type": "real",
+        "unit": "km/h",
+        "description": "Intermediate 1 speed trap.",
+        "derived": false
+      },
+      {
+        "name": "speed_i2",
+        "type": "real",
+        "unit": "km/h",
+        "description": "Intermediate 2 speed trap.",
+        "derived": false
+      },
+      {
+        "name": "speed_fl",
+        "type": "real",
+        "unit": "km/h",
+        "description": "Finish line speed.",
+        "derived": false
+      },
+      {
+        "name": "speed_st",
+        "type": "real",
+        "unit": "km/h",
+        "description": "Speed trap.",
+        "derived": false
+      },
+      {
+        "name": "is_personal_best",
+        "type": "boolean",
+        "unit": null,
+        "description": "Personal best at the time.",
+        "derived": false
+      },
+      {
+        "name": "track_status",
+        "type": "text",
+        "unit": null,
+        "description": "Track status codes seen during the lap.",
+        "derived": false
+      },
+      {
+        "name": "deleted",
+        "type": "boolean",
+        "unit": null,
+        "description": "Lap time deleted.",
+        "derived": false
+      },
+      {
+        "name": "deleted_reason",
+        "type": "text",
+        "unit": null,
+        "description": "Reason for deletion.",
+        "derived": false
+      },
+      {
+        "name": "is_accurate",
+        "type": "boolean",
+        "unit": null,
+        "description": "FastF1 accuracy flag.",
+        "derived": false
+      },
+      {
+        "name": "fastf1_generated",
+        "type": "boolean",
+        "unit": null,
+        "description": "Row generated by FastF1 rather than read from timing.",
+        "derived": false
+      },
+      {
+        "name": "compound",
+        "type": "text",
+        "unit": null,
+        "description": "Tyre compound: the latest stint record at or before the lap end (joined from stints).",
+        "derived": true
+      }
+    ]
+  },
+  "weather": {
+    "label": "Weather",
+    "description": "Weather samples through the session (roughly one per minute).",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "ts_ns",
+        "type": "integer",
+        "unit": "ns (session time)",
+        "description": "Session time.",
+        "derived": false
+      },
+      {
+        "name": "air_temp_c",
+        "type": "real",
+        "unit": "°C",
+        "description": "Air temperature.",
+        "derived": false
+      },
+      {
+        "name": "track_temp_c",
+        "type": "real",
+        "unit": "°C",
+        "description": "Track temperature.",
+        "derived": false
+      },
+      {
+        "name": "humidity_pct",
+        "type": "real",
+        "unit": "%",
+        "description": "Relative humidity.",
+        "derived": false
+      },
+      {
+        "name": "pressure_mbar",
+        "type": "real",
+        "unit": "mbar",
+        "description": "Air pressure.",
+        "derived": false
+      },
+      {
+        "name": "rainfall",
+        "type": "boolean",
+        "unit": null,
+        "description": "Rainfall indicator.",
+        "derived": false
+      },
+      {
+        "name": "wind_direction_deg",
+        "type": "real",
+        "unit": "°",
+        "description": "Wind direction.",
+        "derived": false
+      },
+      {
+        "name": "wind_speed_ms",
+        "type": "real",
+        "unit": "m/s",
+        "description": "Wind speed.",
+        "derived": false
+      }
+    ]
+  },
+  "drivers": {
+    "label": "Session drivers",
+    "description": "Drivers in each session with team and colour.",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "driver_number",
+        "type": "text",
+        "unit": null,
+        "description": "Car number in this session.",
+        "derived": false
+      },
+      {
+        "name": "abbreviation",
+        "type": "text",
+        "unit": null,
+        "description": "Three-letter abbreviation.",
+        "derived": false
+      },
+      {
+        "name": "full_name",
+        "type": "text",
+        "unit": null,
+        "description": "Name as published by F1.",
+        "derived": false
+      },
+      {
+        "name": "team_name",
+        "type": "text",
+        "unit": null,
+        "description": "Team name in this session.",
+        "derived": false
+      },
+      {
+        "name": "team_colour",
+        "type": "text",
+        "unit": null,
+        "description": "Team colour hex as published by F1.",
+        "derived": false
+      },
+      {
+        "name": "driver_id",
+        "type": "text",
+        "unit": null,
+        "description": "Jolpica/Ergast driver identifier.",
+        "derived": false
+      },
+      {
+        "name": "reference",
+        "type": "text",
+        "unit": null,
+        "description": "F1 driver reference, e.g. MAXVER01.",
+        "derived": false
+      },
+      {
+        "name": "country_code",
+        "type": "text",
+        "unit": null,
+        "description": "Country code.",
+        "derived": false
+      }
+    ]
+  },
+  "results": {
+    "label": "Results",
+    "description": "Classification, grid, qualifying times, points and status.",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "driver_number",
+        "type": "text",
+        "unit": null,
+        "description": "Car number.",
+        "derived": false
+      },
+      {
+        "name": "driver_id",
+        "type": "text",
+        "unit": null,
+        "description": "Jolpica driver id.",
+        "derived": false
+      },
+      {
+        "name": "abbreviation",
+        "type": "text",
+        "unit": null,
+        "description": "Abbreviation.",
+        "derived": false
+      },
+      {
+        "name": "team_name",
+        "type": "text",
+        "unit": null,
+        "description": "Team.",
+        "derived": false
+      },
+      {
+        "name": "position",
+        "type": "integer",
+        "unit": null,
+        "description": "Classified position.",
+        "derived": false
+      },
+      {
+        "name": "position_text",
+        "type": "text",
+        "unit": null,
+        "description": "Position as text (e.g. R for retired).",
+        "derived": false
+      },
+      {
+        "name": "grid_position",
+        "type": "integer",
+        "unit": null,
+        "description": "Starting grid position.",
+        "derived": false
+      },
+      {
+        "name": "q1_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Q1 time.",
+        "derived": false
+      },
+      {
+        "name": "q2_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Q2 time.",
+        "derived": false
+      },
+      {
+        "name": "q3_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Q3 time.",
+        "derived": false
+      },
+      {
+        "name": "laps",
+        "type": "integer",
+        "unit": null,
+        "description": "Laps completed.",
+        "derived": false
+      },
+      {
+        "name": "status",
+        "type": "text",
+        "unit": null,
+        "description": "Finishing status.",
+        "derived": false
+      },
+      {
+        "name": "points",
+        "type": "real",
+        "unit": null,
+        "description": "Points scored.",
+        "derived": false
+      },
+      {
+        "name": "time_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Winner: total race time. Others: gap to the winner (source semantics).",
+        "derived": false
+      },
+      {
+        "name": "fastest_lap_rank",
+        "type": "integer",
+        "unit": null,
+        "description": "Rank of the driver's fastest lap.",
+        "derived": false
+      },
+      {
+        "name": "fastest_lap_number",
+        "type": "integer",
+        "unit": null,
+        "description": "Lap number of the fastest lap.",
+        "derived": false
+      },
+      {
+        "name": "fastest_lap_time_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Fastest lap time.",
+        "derived": false
+      },
+      {
+        "name": "fastest_lap_avg_speed",
+        "type": "real",
+        "unit": "km/h",
+        "description": "Average speed of the fastest lap.",
+        "derived": false
+      }
+    ]
+  },
+  "stints": {
+    "label": "Tyre stints",
+    "description": "Running record of tyre stints: one row each time the tyre state changes.",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "driver_number",
+        "type": "text",
+        "unit": null,
+        "description": "Car number.",
+        "derived": false
+      },
+      {
+        "name": "ts_ns",
+        "type": "integer",
+        "unit": "ns (session time)",
+        "description": "Session time of the update.",
+        "derived": false
+      },
+      {
+        "name": "stint",
+        "type": "integer",
+        "unit": null,
+        "description": "Stint number.",
+        "derived": false
+      },
+      {
+        "name": "compound",
+        "type": "text",
+        "unit": null,
+        "description": "Tyre compound.",
+        "derived": false
+      },
+      {
+        "name": "new",
+        "type": "boolean",
+        "unit": null,
+        "description": "New set.",
+        "derived": false
+      },
+      {
+        "name": "tyres_changed",
+        "type": "boolean",
+        "unit": null,
+        "description": "Tyres changed.",
+        "derived": false
+      },
+      {
+        "name": "stint_age",
+        "type": "integer",
+        "unit": "laps",
+        "description": "Tyre age.",
+        "derived": false
+      },
+      {
+        "name": "start_lap",
+        "type": "integer",
+        "unit": null,
+        "description": "Lap the stint started.",
+        "derived": false
+      },
+      {
+        "name": "lap_flags",
+        "type": "integer",
+        "unit": null,
+        "description": "Raw lap flags.",
+        "derived": false
+      }
+    ]
+  },
+  "pit_stops": {
+    "label": "Pit stops",
+    "description": "Pit stops for races and sprints (Jolpica).",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "driver_id",
+        "type": "text",
+        "unit": null,
+        "description": "Jolpica driver id.",
+        "derived": false
+      },
+      {
+        "name": "stop_number",
+        "type": "integer",
+        "unit": null,
+        "description": "Stop number.",
+        "derived": false
+      },
+      {
+        "name": "lap",
+        "type": "integer",
+        "unit": null,
+        "description": "Lap.",
+        "derived": false
+      },
+      {
+        "name": "duration_ns",
+        "type": "integer",
+        "unit": "ns",
+        "description": "Pit lane duration.",
+        "derived": false
+      },
+      {
+        "name": "time_of_day_ns",
+        "type": "integer",
+        "unit": "ns since local midnight",
+        "description": "Local time of day of the stop (not session time).",
+        "derived": false
+      }
+    ]
+  },
+  "race_control": {
+    "label": "Race control",
+    "description": "Race control messages.",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "ts_ns",
+        "type": "integer",
+        "unit": "ns (session time)",
+        "description": "Session time.",
+        "derived": false
+      },
+      {
+        "name": "category",
+        "type": "text",
+        "unit": null,
+        "description": "Flag, SafetyCar, Drs, CarEvent or Other.",
+        "derived": false
+      },
+      {
+        "name": "flag",
+        "type": "text",
+        "unit": null,
+        "description": "Flag shown, if any.",
+        "derived": false
+      },
+      {
+        "name": "scope",
+        "type": "text",
+        "unit": null,
+        "description": "Track, Sector or Driver.",
+        "derived": false
+      },
+      {
+        "name": "sector",
+        "type": "integer",
+        "unit": null,
+        "description": "Marshal sector.",
+        "derived": false
+      },
+      {
+        "name": "driver_number",
+        "type": "text",
+        "unit": null,
+        "description": "Driver the message concerns.",
+        "derived": false
+      },
+      {
+        "name": "lap",
+        "type": "integer",
+        "unit": null,
+        "description": "Lap.",
+        "derived": false
+      },
+      {
+        "name": "status",
+        "type": "text",
+        "unit": null,
+        "description": "Status (e.g. DRS ENABLED/DISABLED).",
+        "derived": false
+      },
+      {
+        "name": "message",
+        "type": "text",
+        "unit": null,
+        "description": "Message text.",
+        "derived": false
+      }
+    ]
+  },
+  "track_status": {
+    "label": "Track status",
+    "description": "Track status changes: green, yellow, SC, VSC, red.",
+    "columns": [
+      {
+        "name": "session_key",
+        "type": "text",
+        "unit": null,
+        "description": "Stable session identifier, e.g. 2021-abu-dhabi-race.",
+        "derived": false
+      },
+      {
+        "name": "ts_ns",
+        "type": "integer",
+        "unit": "ns (session time)",
+        "description": "Session time.",
+        "derived": false
+      },
+      {
+        "name": "status",
+        "type": "text",
+        "unit": null,
+        "description": "Status code (1 clear, 2 yellow, 4 SC, 5 red, 6 VSC, 7 VSC ending).",
+        "derived": false
+      },
+      {
+        "name": "message",
+        "type": "text",
+        "unit": null,
+        "description": "Status message.",
+        "derived": false
+      }
+    ]
+  }
+}
