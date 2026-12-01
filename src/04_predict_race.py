@@ -14,7 +14,7 @@ from sklearn.metrics import mean_absolute_error
 
 from f1archive import F1ArchiveClient
 
-DEFAULT_RAW_DIR = Path("data/raw-training-data")
+DEFAULT_RAW_DIR = Path("data/cleaned-training-data")
 DEFAULT_TRAIN_PATH = Path("data/datasets/model_a_train_2018_2024.parquet")
 DEFAULT_PLUS_TRAIN_PATH = Path("data/datasets/model_a_plus_train_2018_2024.parquet")
 DEFAULT_TEST_2025_PATH = Path("data/datasets/model_a_test_2025.parquet")
