@@ -1,10 +1,10 @@
-"""Interactive CLI to inspect Model A predictions vs actual race results for a given year and race."""
+"""Interactive CLI to inspect Model A / Model A+ predictions vs actual race results."""
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
 from pathlib import Path
+import sys
 
 import joblib
 import numpy as np
@@ -12,28 +12,27 @@ import pandas as pd
 from scipy.stats import spearmanr
 from sklearn.metrics import mean_absolute_error
 
-from f1archive import F1ArchiveClient
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
 
-DEFAULT_RAW_DIR = Path("data/cleaned-training-data")
-DEFAULT_TRAIN_PATH = Path("data/datasets/model_a_train_2018_2024.parquet")
-DEFAULT_PLUS_TRAIN_PATH = Path("data/datasets/model_a_plus_train_2018_2024.parquet")
-DEFAULT_TEST_2025_PATH = Path("data/datasets/model_a_test_2025.parquet")
-DEFAULT_BUNDLE_PATH = Path("models/model_a_bundle.joblib")
-DEFAULT_PLUS_BUNDLE_PATH = Path("models/model_a_plus_bundle.joblib")
+from src.data.clean_training_data import DEFAULT_OUT_DIR, ensure_cleaned_data
+from src.data.f1archive import F1ArchiveClient
+from src.models.common import (
+    align_categories,
+    fill_unranked_positions,
+    normalize_race_probabilities,
+    rank_scores_to_positions,
+    standardize_constructor_id,
+)
+from src.models.model_a.evaluate import DEFAULT_TEST_2025_PATH
+from src.models.model_a.train import DEFAULT_BUNDLE_PATH, DEFAULT_DATASET_PATH
+from src.models.model_a_plus.features import DEFAULT_TRAIN_CACHE_PATH, build_eval_year_dataset
+from src.models.model_a_plus.model import DEFAULT_BUNDLE_PATH as DEFAULT_PLUS_BUNDLE_PATH, predict_plus
 
-
-def _load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not load module from {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_build_mod = _load_module("build_model_a", Path(__file__).parent / "01_build_model_a_dataset.py")
-_train_mod = _load_module("train_model_a", Path(__file__).parent / "02_train_and_eval_model_a.py")
-_plus_mod = _load_module("model_a_plus", Path(__file__).parent / "05_model_a_plus.py")
+DEFAULT_RAW_DIR = DEFAULT_OUT_DIR
+DEFAULT_TRAIN_PATH = DEFAULT_DATASET_PATH
+DEFAULT_PLUS_TRAIN_PATH = DEFAULT_TRAIN_CACHE_PATH
 
 
 def load_year_races(year: int, train_path: Path, test_2025_path: Path) -> pd.DataFrame:
@@ -86,7 +85,7 @@ def load_year_races(year: int, train_path: Path, test_2025_path: Path) -> pd.Dat
     grid_col = "grid" if "grid" in raw.columns else "grid_position"
     grid_num = pd.to_numeric(raw[grid_col], errors="coerce")
     grid_position = grid_num.where(grid_num > 0, np.nan).fillna(20).astype(int)
-    final_position = _build_mod.fill_unranked_positions(raw)
+    final_position = fill_unranked_positions(raw)
 
     return pd.DataFrame(
         {
@@ -95,7 +94,7 @@ def load_year_races(year: int, train_path: Path, test_2025_path: Path) -> pd.Dat
             "round": raw["round"].astype(int),
             "grid_position": grid_position,
             "driver_id": driver_name.astype("string").str.strip().str.upper().fillna("UNKNOWN"),
-            "constructor_id": _build_mod.standardize_constructor_id(raw["team_name"]),
+            "constructor_id": standardize_constructor_id(raw["team_name"]),
             "circuit_key": raw["circuit_key"].astype("string").str.strip().str.upper().fillna("UNKNOWN"),
             "final_position": final_position,
             "status": raw["status"].astype("string") if "status" in raw.columns else "",
@@ -137,10 +136,7 @@ def select_race(df_year: pd.DataFrame, race_arg: str | None) -> str:
 def predict_and_display(race_df: pd.DataFrame, bundle: dict, model_version: str) -> None:
     """Run Model A or Model A+ predictions on a single race and print side-by-side results."""
     session_key = str(race_df["session_key"].iloc[0])
-
-    aligned = race_df.copy()
-    for col, dtype in bundle["categorical_dtypes"].items():
-        aligned[col] = pd.Categorical(aligned[col].astype("string"), dtype=dtype)
+    aligned = align_categories(race_df, bundle["categorical_dtypes"])
 
     if model_version == "a+":
         models = (
@@ -150,16 +146,16 @@ def predict_and_display(race_df: pd.DataFrame, bundle: dict, model_version: str)
             bundle["win_logreg_anchor"],
             bundle["pod_logreg_anchor"],
         )
-        pred_pos, win_probs, pod_probs = _plus_mod.predict_plus(aligned, models)
+        pred_pos, win_probs, pod_probs = predict_plus(aligned, models)
     else:
         X = aligned[bundle["features"]]
         groups = aligned["session_key"]
         scores = bundle["ranker"].predict(X)
-        pred_pos = _train_mod.rank_scores_to_positions(groups, scores)
-        win_probs = _train_mod.normalize_race_probabilities(
+        pred_pos = rank_scores_to_positions(groups, scores)
+        win_probs = normalize_race_probabilities(
             groups, bundle["win_classifier"].predict_proba(X)[:, 1], target_sum=1.0
         )
-        pod_probs = _train_mod.normalize_race_probabilities(
+        pod_probs = normalize_race_probabilities(
             groups, bundle["podium_classifier"].predict_proba(X)[:, 1], target_sum=3.0
         )
 
@@ -262,6 +258,8 @@ def main() -> None:
     if not bundle_path.exists():
         raise FileNotFoundError(f"Model bundle not found at {bundle_path}.")
 
+    ensure_cleaned_data(DEFAULT_RAW_DIR)
+
     year = args.year
     if year is None:
         year = int(input("Enter season year (e.g. 2018-2026): ").strip())
@@ -272,7 +270,7 @@ def main() -> None:
             df_all = pd.read_parquet(args.plus_train_dataset)
             df_year = df_all.loc[df_all["year"] == year].reset_index(drop=True)
         else:
-            df_year = _plus_mod.build_eval_year_dataset(DEFAULT_RAW_DIR, year)
+            df_year = build_eval_year_dataset(DEFAULT_RAW_DIR, year)
     else:
         df_year = load_year_races(year, args.train_dataset, args.test_dataset)
 

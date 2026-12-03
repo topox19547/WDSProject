@@ -1,36 +1,34 @@
-"""Evaluate the trained Model A bundle on out-of-sample 2025 Grand Prix races."""
+"""Evaluate the trained Model A bundle on out-of-sample Grand Prix races."""
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
 from pathlib import Path
+import sys
 
 import joblib
 import numpy as np
 import pandas as pd
-from scipy.stats import spearmanr
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, log_loss, mean_absolute_error
 
-from f1archive import F1ArchiveClient
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from src.data.f1archive import F1ArchiveClient
+from src.models.common import (
+    align_categories,
+    fill_unranked_positions,
+    mean_per_race_spearman,
+    normalize_race_probabilities,
+    rank_scores_to_positions,
+    standardize_constructor_id,
+)
 
 DEFAULT_TRAIN_PATH = Path("data/datasets/model_a_train_2018_2024.parquet")
 DEFAULT_TEST_2025_PATH = Path("data/datasets/model_a_test_2025.parquet")
 DEFAULT_BUNDLE_PATH = Path("models/model_a_bundle.joblib")
-
-
-def _load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not load module from {path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-_build_mod = _load_module("build_model_a", Path(__file__).parent / "01_build_model_a_dataset.py")
-_train_mod = _load_module("train_model_a", Path(__file__).parent / "02_train_and_eval_model_a.py")
 
 
 def fetch_season_dataset(year: int, cache_path: Path, refresh: bool = False) -> pd.DataFrame:
@@ -78,14 +76,14 @@ def fetch_season_dataset(year: int, cache_path: Path, refresh: bool = False) -> 
         driver_name = driver_name.fillna(raw["driver_id"])
     driver_id = driver_name.astype("string").str.strip().str.upper().fillna("UNKNOWN")
 
-    constructor_id = _build_mod.standardize_constructor_id(raw["team_name"])
+    constructor_id = standardize_constructor_id(raw["team_name"])
     circuit_key = raw["circuit_key"].astype("string").str.strip().str.upper().fillna("UNKNOWN")
 
     grid_col = "grid" if "grid" in raw.columns else "grid_position"
     grid_num = pd.to_numeric(raw[grid_col], errors="coerce")
     grid_position = grid_num.where(grid_num > 0, np.nan).fillna(20).astype(int)
 
-    final_position = _build_mod.fill_unranked_positions(raw)
+    final_position = fill_unranked_positions(raw)
 
     df_year = pd.DataFrame(
         {
@@ -108,29 +106,6 @@ def fetch_season_dataset(year: int, cache_path: Path, refresh: bool = False) -> 
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     df_year.to_parquet(cache_path, index=False)
     return df_year
-
-
-def align_categories(df: pd.DataFrame, categorical_dtypes: dict[str, pd.CategoricalDtype]) -> pd.DataFrame:
-    """Cast categorical columns to the exact CategoricalDtype schema from training."""
-    out = df.copy()
-    for col, dtype in categorical_dtypes.items():
-        out[col] = pd.Categorical(out[col].astype("string"), dtype=dtype)
-    return out
-
-
-def safe_mean_per_race_spearman(session_keys: pd.Series, y_true: np.ndarray, y_pred: np.ndarray) -> float:
-    """Compute mean per-race Spearman correlation, skipping races with constant inputs."""
-    df_eval = pd.DataFrame(
-        {"session_key": session_keys.to_numpy(), "y_true": y_true, "y_pred": y_pred}
-    )
-    corrs: list[float] = []
-    for _, grp in df_eval.groupby("session_key", sort=False):
-        if grp["y_pred"].nunique() <= 1 or grp["y_true"].nunique() <= 1:
-            continue
-        rho, _ = spearmanr(grp["y_pred"], grp["y_true"])
-        if pd.notna(rho):
-            corrs.append(float(rho))
-    return float(np.mean(corrs))
 
 
 def evaluate_on_year(
@@ -160,15 +135,15 @@ def evaluate_on_year(
 
     # Model A predictions
     ranker_scores = bundle["ranker"].predict(X_test)
-    pred_pos_lgbm = _train_mod.rank_scores_to_positions(groups_test, ranker_scores)
+    pred_pos_lgbm = rank_scores_to_positions(groups_test, ranker_scores)
     pred_pos_grid = df_test["grid_position"].to_numpy()
 
-    win_prob_lgbm = _train_mod.normalize_race_probabilities(
+    win_prob_lgbm = normalize_race_probabilities(
         groups_test,
         bundle["win_classifier"].predict_proba(X_test)[:, 1],
         target_sum=1.0,
     )
-    pod_prob_lgbm = _train_mod.normalize_race_probabilities(
+    pod_prob_lgbm = normalize_race_probabilities(
         groups_test,
         bundle["podium_classifier"].predict_proba(X_test)[:, 1],
         target_sum=3.0,
@@ -179,10 +154,10 @@ def evaluate_on_year(
     win_lr = LogisticRegression(random_state=42).fit(df_train[["grid_position"]], df_train["is_winner"])
     pod_lr = LogisticRegression(random_state=42).fit(df_train[["grid_position"]], df_train["is_podium"])
 
-    win_prob_lr = _train_mod.normalize_race_probabilities(
+    win_prob_lr = normalize_race_probabilities(
         groups_test, win_lr.predict_proba(X_test[["grid_position"]])[:, 1], target_sum=1.0
     )
-    pod_prob_lr = _train_mod.normalize_race_probabilities(
+    pod_prob_lr = normalize_race_probabilities(
         groups_test, pod_lr.predict_proba(X_test[["grid_position"]])[:, 1], target_sum=3.0
     )
 
@@ -211,12 +186,12 @@ def evaluate_on_year(
     print("-" * 62)
     print(
         f"{'Baseline 0 (grid_position)':<32} "
-        f"{safe_mean_per_race_spearman(groups_test, y_pos, pred_pos_grid):>14.4f} "
+        f"{mean_per_race_spearman(groups_test, y_pos, pred_pos_grid):>14.4f} "
         f"{mean_absolute_error(y_pos, pred_pos_grid):>14.4f}"
     )
     print(
         f"{'Model A (LGBMRanker)':<32} "
-        f"{safe_mean_per_race_spearman(groups_test, y_pos, pred_pos_lgbm):>14.4f} "
+        f"{mean_per_race_spearman(groups_test, y_pos, pred_pos_lgbm):>14.4f} "
         f"{mean_absolute_error(y_pos, pred_pos_lgbm):>14.4f}"
     )
 
@@ -249,8 +224,15 @@ def evaluate_on_year(
     )
 
     print("\n4) Top-1 Winner & Top-3 Podium Hit Rates")
-    print(f"Winner Pick Accuracy : Model A = {int(lgbm_top1.sum())}/{n_races} ({lgbm_top1.sum()/n_races:.1%}) | Grid = {int(grid_top1.sum())}/{n_races} ({grid_top1.sum()/n_races:.1%})")
-    print(f"Podium Overlap (3/race): Model A = {int(lgbm_podium_hits)}/{n_races * 3} ({lgbm_podium_hits/(n_races * 3):.1%}) | Grid = {int(grid_podium_hits)}/{n_races * 3} ({grid_podium_hits/(n_races * 3):.1%})")
+    print(
+        f"Winner Pick Accuracy : Model A = {int(lgbm_top1.sum())}/{n_races} ({lgbm_top1.sum()/n_races:.1%}) "
+        f"| Grid = {int(grid_top1.sum())}/{n_races} ({grid_top1.sum()/n_races:.1%})"
+    )
+    print(
+        f"Podium Overlap (3/race): Model A = {int(lgbm_podium_hits)}/{n_races * 3} "
+        f"({lgbm_podium_hits/(n_races * 3):.1%}) | Grid = {int(grid_podium_hits)}/{n_races * 3} "
+        f"({grid_podium_hits/(n_races * 3):.1%})"
+    )
 
 
 def main() -> None:

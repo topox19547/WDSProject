@@ -1,8 +1,8 @@
 """Clean raw F1Archive parquet exports from raw-training-data into cleaned-training-data.
 
 Usage:
-    python -m src.clean_training_data
-    python src/clean_training_data.py --raw-dir data/raw-training-data --out-dir data/cleaned-training-data
+    python -m src.data.clean_training_data
+    python src/data/clean_training_data.py --raw-dir data/raw-training-data --out-dir data/cleaned-training-data
 
 Fixes documented inconsistencies in the F1Archive export while preserving the
 original 9-table parquet layout and column names so cleaned-training-data can be
@@ -23,6 +23,18 @@ import pandas as pd
 
 DEFAULT_RAW_DIR = Path("data/raw-training-data")
 DEFAULT_OUT_DIR = Path("data/cleaned-training-data")
+
+REQUIRED_CLEANED_FILES = (
+    "sessions.parquet",
+    "drivers.parquet",
+    "results.parquet",
+    "stints.parquet",
+    "laps.parquet",
+    "pit_stops.parquet",
+    "weather.parquet",
+    "track_status.parquet",
+    "race_control.parquet",
+)
 
 MAX_VALID_SESSION_TS_NS = 24 * 3600 * 10**9  # 24h sentinel threshold
 INVALID_COMPOUNDS = {"UNKNOWN", "TEST_SOFT", "TEST_UNKNOWN", ""}
@@ -670,6 +682,19 @@ def run_pipeline(raw_dir: Path, out_dir: Path, write_report: bool = True) -> dic
         report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     return report
+
+
+def ensure_cleaned_data(
+    cleaned_dir: Path = DEFAULT_OUT_DIR,
+    raw_dir: Path = DEFAULT_RAW_DIR,
+) -> Path:
+    """Run the cleaning pipeline if cleaned_dir does not exist or is missing required files."""
+    if cleaned_dir.exists() and all((cleaned_dir / fname).exists() for fname in REQUIRED_CLEANED_FILES):
+        return cleaned_dir
+    print(f"Cleaned data not found in '{cleaned_dir}'. Running cleaning pipeline from '{raw_dir}'...")
+    run_pipeline(raw_dir, cleaned_dir)
+    print(f"Cleaned data ready in '{cleaned_dir}'.")
+    return cleaned_dir
 
 
 def main() -> None:

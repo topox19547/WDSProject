@@ -4,81 +4,31 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import sys
 
 import numpy as np
 import pandas as pd
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from src.models.common import (
+    CAR_DNF_KEYWORDS,
+    CONSTRUCTOR_LINEAGE_MAP,
+    DRIVER_DNF_KEYWORDS,
+    classify_dnf_status,
+    fill_unranked_positions,
+    filter_sunday_races,
+    load_parquet_table,
+    standardize_constructor_id,
+)
 
 DEFAULT_RAW_DIRS = (
     Path("data/raw_training_data"),
     Path("data/raw-training-data"),
 )
 DEFAULT_OUTPUT_PATH = Path("data/datasets/model_a_train_2018_2024.parquet")
-
-CONSTRUCTOR_LINEAGE_MAP: dict[str, str] = {
-    "TORO ROSSO": "ALPHATAURI",
-    "SCUDERIA TORO ROSSO": "ALPHATAURI",
-    "RB": "ALPHATAURI",
-    "RACING BULLS": "ALPHATAURI",
-    "RENAULT": "ALPINE",
-    "FORCE INDIA": "ASTON MARTIN",
-    "RACING POINT": "ASTON MARTIN",
-    "SAUBER": "ALFA ROMEO",
-    "ALFA ROMEO RACING": "ALFA ROMEO",
-    "KICK SAUBER": "ALFA ROMEO",
-}
-
-CAR_DNF_KEYWORDS = (
-    "engine",
-    "power unit",
-    "power loss",
-    "gearbox",
-    "transmission",
-    "brake",
-    "hydraulic",
-    "suspension",
-    "puncture",
-    "wheel",
-    "overheating",
-    "fuel",
-    "oil",
-    "water",
-    "electrical",
-    "electronics",
-    "battery",
-    "ers",
-    "mgu",
-    "turbo",
-    "exhaust",
-    "cooling",
-    "radiator",
-    "throttle",
-    "steering",
-    "driveshaft",
-    "differential",
-    "clutch",
-    "mechanical",
-    "technical",
-    "vibrations",
-    "exhaust",
-    "undertray",
-    "floor",
-    "fire",
-    "retired",
-)
-
-DRIVER_DNF_KEYWORDS = (
-    "collision",
-    "accident",
-    "spun",
-    "crash",
-    "damage",
-    "disqualified",
-    "excluded",
-    "withdrew",
-    "did not start",
-    "dns",
-    "illness",
-)
 
 
 def resolve_raw_dir(raw_dir: Path | None) -> Path:
@@ -94,74 +44,6 @@ def resolve_raw_dir(raw_dir: Path | None) -> Path:
 
     searched = ", ".join(str(p) for p in DEFAULT_RAW_DIRS)
     raise FileNotFoundError(f"Could not find raw training data directory in: {searched}")
-
-
-def load_parquet_table(raw_dir: Path, table_name: str) -> pd.DataFrame:
-    """Load a consolidated `<table_name>.parquet` or recursively concatenate nested files."""
-    direct_path = raw_dir / f"{table_name}.parquet"
-    if direct_path.is_file():
-        return pd.read_parquet(direct_path)
-
-    nested_files = sorted(raw_dir.rglob(f"{table_name}.parquet"))
-    if not nested_files:
-        raise FileNotFoundError(f"No '{table_name}.parquet' found under {raw_dir}")
-
-    frames = [pd.read_parquet(path) for path in nested_files]
-    return pd.concat(frames, ignore_index=True)
-
-
-def filter_sunday_races(sessions: pd.DataFrame) -> pd.DataFrame:
-    """Keep only Sunday Grand Prix Race sessions from 2018-2024."""
-    session_col = next(
-        (c for c in ("session_type", "session_name", "session_kind", "session") if c in sessions.columns),
-        None,
-    )
-    if session_col is None:
-        raise KeyError("sessions table must contain one of: session_type, session_name, session_kind, session")
-
-    is_race = sessions[session_col].astype("string").str.strip().str.lower() == "race"
-    races = sessions.loc[is_race].copy()
-
-    if "year" in races.columns:
-        races["year"] = pd.to_numeric(races["year"], errors="coerce")
-        races = races.loc[races["year"].between(2018, 2024)].copy()
-        races["year"] = races["year"].astype(int)
-
-    races = races.drop_duplicates(subset=["session_key"]).reset_index(drop=True)
-    return races
-
-
-def standardize_constructor_id(team_series: pd.Series) -> pd.Series:
-    """Uppercase team names and apply 2018-2024 historical constructor lineage mapping."""
-    cleaned = team_series.astype("string").str.strip().str.upper().fillna("UNKNOWN")
-    return cleaned.replace(CONSTRUCTOR_LINEAGE_MAP)
-
-
-def classify_dnf_status(status_series: pd.Series) -> tuple[pd.Series, pd.Series]:
-    """Derive diagnostic driver-DNF and car-DNF flags from results status strings."""
-    s = status_series.astype("string").str.strip().str.lower().fillna("")
-    is_finished = (s == "finished") | (s == "lapped") | s.str.match(r"^\+\d+\s+lap")
-
-    is_driver_dnf = (~is_finished) & s.apply(lambda v: any(k in v for k in DRIVER_DNF_KEYWORDS))
-    is_car_dnf = (~is_finished) & (~is_driver_dnf) & s.apply(lambda v: any(k in v for k in CAR_DNF_KEYWORDS))
-    return is_driver_dnf.astype(int), is_car_dnf.astype(int)
-
-
-def fill_unranked_positions(df: pd.DataFrame) -> pd.Series:
-    """Assign back-of-pack integer positions to unranked entries without dropping DNFs."""
-    pos = pd.to_numeric(df["position"], errors="coerce").copy()
-
-    for _, idx in df.groupby("session_key", sort=False).groups.items():
-        session_pos = pos.loc[idx]
-        missing_mask = session_pos.isna()
-        if not missing_mask.any():
-            continue
-        max_ranked = session_pos.dropna().max()
-        next_pos = int(max_ranked) + 1 if pd.notna(max_ranked) else 1
-        n_missing = int(missing_mask.sum())
-        pos.loc[idx[missing_mask]] = np.arange(next_pos, next_pos + n_missing, dtype=float)
-
-    return pos.astype(int)
 
 
 def build_model_a_dataset(raw_dir: Path, output_path: Path) -> pd.DataFrame:
@@ -242,7 +124,6 @@ def build_model_a_dataset(raw_dir: Path, output_path: Path) -> pd.DataFrame:
     status_series = merged["status"] if "status" in merged.columns else pd.Series("", index=merged.index)
     is_driver_dnf, is_car_dnf = classify_dnf_status(status_series)
 
-    sort_cols = [c for c in ("year", date_col, "session_key", "position", "grid_position") if c and c in merged.columns]
     dataset = pd.DataFrame(
         {
             "session_key": merged["session_key"].astype("string"),
@@ -263,7 +144,9 @@ def build_model_a_dataset(raw_dir: Path, output_path: Path) -> pd.DataFrame:
 
     if date_col and date_col in merged.columns:
         dataset["_sort_date"] = merged[date_col]
-        dataset = dataset.sort_values(["year", "_sort_date", "session_key", "final_position"]).drop(columns=["_sort_date"])
+        dataset = dataset.sort_values(["year", "_sort_date", "session_key", "final_position"]).drop(
+            columns=["_sort_date"]
+        )
     else:
         dataset = dataset.sort_values(["session_key", "final_position"])
 

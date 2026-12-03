@@ -1,0 +1,106 @@
+{
+  "generated_utc": "2026-12-03T12:41:05.219447+00:00",
+  "raw_dir": "data/raw-training-data",
+  "out_dir": "data/cleaned-training-data",
+  "constructors": {
+    "file": "constructors.json",
+    "count": 10,
+    "unmapped_names_slugified": []
+  },
+  "tables": {
+    "sessions.parquet": {
+      "rows_in": 296,
+      "duplicates_dropped": 0,
+      "empty_strings_to_na": {
+        "official_event_name": 19
+      },
+      "circuit_key_imputed": 19,
+      "qualifying_total_laps_cleared": 5,
+      "rows_out": 296
+    },
+    "drivers.parquet": {
+      "rows_in": 5915,
+      "duplicates_dropped": 0,
+      "empty_strings_to_na": {
+        "reference": 1040,
+        "country_code": 3199
+      },
+      "unique_constructors": 10,
+      "rows_out": 5915
+    },
+    "results.parquet": {
+      "rows_in": 5918,
+      "duplicates_dropped": 0,
+      "empty_strings_to_na": {
+        "driver_id": 23,
+        "position_text": 23,
+        "status": 2959
+      },
+      "driver_id_backfilled": 23,
+      "unique_constructors": 10,
+      "rows_out": 5918
+    },
+    "stints.parquet": {
+      "rows_in": 307339,
+      "exact_duplicates_dropped": 193,
+      "invalid_ts_dropped": 1,
+      "misreported_compound_rows_dropped": 542,
+      "unknown_compound_rows_resolved": 1836,
+      "unresolved_compound_rows_set_na": 2,
+      "retroactive_old_stint_rows_dropped": 12288,
+      "stale_age_regression_rows_dropped": 111,
+      "same_ts_collisions_resolved": 2056,
+      "redundant_noop_rows_dropped": 47848,
+      "rows_out": 244300
+    },
+    "laps.parquet": {
+      "rows_in": 208490,
+      "empty_strings_to_na": {
+        "track_status": 2397,
+        "deleted_reason": 206630
+      },
+      "lap_zero_rows_dropped": 156,
+      "negative_lap_renumbered": 2668,
+      "duplicate_laps_dropped": 0,
+      "lap_start_ns_repaired_from_lap_time": 48,
+      "lap_start_ns_repaired_from_prev_lap": 15,
+      "lap_start_ns_still_invalid": 0,
+      "compound_updated_from_clean_stints": 3385,
+      "compound_opening_laps_backfilled": 485,
+      "compound_remaining_na": 0,
+      "rows_out": 208334
+    },
+    "pit_stops.parquet": {
+      "rows_in": 5120,
+      "duplicates_dropped": 0,
+      "zero_duration_imputed_from_laps": 389,
+      "zero_duration_set_na": 1,
+      "rows_out": 5120
+    },
+    "weather.parquet": {
+      "rows_in": 34399,
+      "wind_direction_normalized": 45,
+      "duplicates_dropped": 0,
+      "rows_out": 34399
+    },
+    "track_status.parquet": {
+      "rows_in": 2671,
+      "exact_duplicates_dropped": 15,
+      "same_ts_conflicts_resolved": 10,
+      "consecutive_identical_status_dropped": 4,
+      "rows_out": 2642
+    },
+    "race_control.parquet": {
+      "rows_in": 17530,
+      "empty_strings_to_na": {
+        "flag": 7421,
+        "scope": 7421,
+        "driver_number": 12037,
+        "status": 16579
+      },
+      "lap_zero_set_na": 4721,
+      "exact_duplicates_dropped": 0,
+      "rows_out": 17530
+    }
+  }
+}

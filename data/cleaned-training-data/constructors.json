@@ -1,0 +1,40 @@
+{
+  "alpine": [
+    "Renault",
+    "Alpine"
+  ],
+  "aston_martin": [
+    "Force India",
+    "Racing Point",
+    "Aston Martin"
+  ],
+  "ferrari": [
+    "Ferrari"
+  ],
+  "haas": [
+    "Haas F1 Team"
+  ],
+  "mclaren": [
+    "McLaren"
+  ],
+  "mercedes": [
+    "Mercedes"
+  ],
+  "rb": [
+    "Toro Rosso",
+    "AlphaTauri",
+    "RB"
+  ],
+  "red_bull": [
+    "Red Bull Racing"
+  ],
+  "sauber": [
+    "Sauber",
+    "Alfa Romeo Racing",
+    "Alfa Romeo",
+    "Kick Sauber"
+  ],
+  "williams": [
+    "Williams"
+  ]
+}

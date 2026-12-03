@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RAW_F1ARCHIVE_PATH = PROJECT_ROOT / "data" / "raw-training-data"
 OUTPUT_PATH = PROJECT_ROOT / "data" / "processed_priors"
 

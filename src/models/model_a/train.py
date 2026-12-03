@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import sys
 
 import joblib
 import numpy as np
 import pandas as pd
 from lightgbm import LGBMClassifier, LGBMRanker
-from scipy.stats import spearmanr
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, log_loss, mean_absolute_error
 from sklearn.model_selection import GroupKFold
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from src.models.common import (
+    compute_group_sizes,
+    mean_per_race_spearman,
+    normalize_race_probabilities,
+    rank_scores_to_positions,
+)
 
 DEFAULT_DATASET_PATH = Path("data/datasets/model_a_train_2018_2024.parquet")
 DEFAULT_BUNDLE_PATH = Path("models/model_a_bundle.joblib")
@@ -33,78 +44,6 @@ def load_dataset(dataset_path: Path) -> pd.DataFrame:
         if not isinstance(df[col].dtype, pd.CategoricalDtype):
             df[col] = df[col].astype("category")
     return df
-
-
-def compute_group_sizes(session_keys: pd.Series) -> np.ndarray:
-    """Compute contiguous race group sizes in exact row order for LGBMRanker."""
-    return session_keys.groupby(session_keys, sort=False).size().to_numpy()
-
-
-def rank_scores_to_positions(session_keys: pd.Series, scores: np.ndarray) -> np.ndarray:
-    """Convert raw ranker scores into unique 1..N predicted positions within each race."""
-    temp = pd.DataFrame({"session_key": session_keys.to_numpy(), "score": scores})
-    positions = temp.groupby("session_key", sort=False)["score"].rank(ascending=False, method="first")
-    return positions.astype(int).to_numpy()
-
-
-def normalize_race_probabilities(
-    session_keys: pd.Series,
-    raw_probs: np.ndarray,
-    target_sum: float,
-) -> np.ndarray:
-    """Normalize probabilities per race to sum to target_sum while staying within [0, 1]."""
-    probs = np.clip(np.asarray(raw_probs, dtype=float), 1e-7, 1.0 - 1e-7)
-    out = np.empty_like(probs)
-    sk = session_keys.reset_index(drop=True)
-
-    for _, idx in sk.groupby(sk, sort=False).groups.items():
-        p = probs[idx].copy()
-        goal = min(float(target_sum), float(len(p)))
-
-        if goal <= 1.0 + 1e-9:
-            total = p.sum()
-            out[idx] = p / total if total > 0 else np.full(len(p), goal / len(p))
-            continue
-
-        # Iterative capped scaling so all probabilities remain <= 1.0 and sum to goal
-        fixed = np.zeros(len(p), dtype=bool)
-        for _ in range(len(p)):
-            remaining_goal = goal - fixed.sum()
-            free_sum = p[~fixed].sum()
-            if free_sum <= 0:
-                p[~fixed] = remaining_goal / (~fixed).sum()
-                break
-            p[~fixed] = p[~fixed] * (remaining_goal / free_sum)
-            over = (~fixed) & (p > 1.0)
-            if not over.any():
-                break
-            p[over] = 1.0
-            fixed[over] = True
-
-        out[idx] = np.clip(p, 0.0, 1.0)
-
-    return out
-
-
-def mean_per_race_spearman(
-    session_keys: pd.Series,
-    y_true: np.ndarray,
-    y_pred: np.ndarray,
-) -> float:
-    """Compute mean per-race Spearman rank correlation between predicted and actual positions."""
-    df_eval = pd.DataFrame(
-        {
-            "session_key": session_keys.to_numpy(),
-            "y_true": y_true,
-            "y_pred": y_pred,
-        }
-    )
-    corrs: list[float] = []
-    for _, grp in df_eval.groupby("session_key", sort=False):
-        rho, _ = spearmanr(grp["y_pred"], grp["y_true"])
-        if pd.notna(rho):
-            corrs.append(float(rho))
-    return float(np.mean(corrs))
 
 
 def build_ranker() -> LGBMRanker:
