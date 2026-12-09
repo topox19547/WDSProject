@@ -20,6 +20,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.models.common import (
     compute_group_sizes,
     enforce_podium_win_coherence,
@@ -28,7 +29,7 @@ from src.models.common import (
 )
 from src.models.model_a_plus.features import BASE_FEATURES, CATEGORICAL_COLUMNS
 
-DEFAULT_BUNDLE_PATH = Path("models/model_a_plus_bundle.joblib")
+DEFAULT_BUNDLE_PATH = config.MODELS_DIR / "model_a_plus_bundle.joblib"
 RANDOM_STATE = 42
 DEFAULT_DECAY = 0.35
 DEFAULT_BLEND_ALPHA = 0.10

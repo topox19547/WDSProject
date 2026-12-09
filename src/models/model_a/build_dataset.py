@@ -13,9 +13,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.models.common import (
     CAR_DNF_KEYWORDS,
-    CONSTRUCTOR_LINEAGE_MAP,
     DRIVER_DNF_KEYWORDS,
     classify_dnf_status,
     fill_unranked_positions,
@@ -25,10 +25,10 @@ from src.models.common import (
 )
 
 DEFAULT_RAW_DIRS = (
-    Path("data/raw_training_data"),
-    Path("data/raw-training-data"),
+    config.PROJECT_ROOT / "data" / "raw_training_data",
+    config.RAW_DIR,
 )
-DEFAULT_OUTPUT_PATH = Path("data/datasets/model_a_train_2018_2024.parquet")
+DEFAULT_OUTPUT_PATH = config.DATASETS_DIR / f"model_a_train_{config.TRAIN_TAG}.parquet"
 
 
 def resolve_raw_dir(raw_dir: Path | None) -> Path:
@@ -52,7 +52,7 @@ def build_model_a_dataset(raw_dir: Path, output_path: Path) -> pd.DataFrame:
     results = load_parquet_table(raw_dir, "results")
     drivers = load_parquet_table(raw_dir, "drivers")
 
-    races = filter_sunday_races(sessions)
+    races = filter_sunday_races(sessions, config.TRAIN_YEARS)
     race_keys = set(races["session_key"])
 
     race_results = results.loc[results["session_key"].isin(race_keys)].copy()

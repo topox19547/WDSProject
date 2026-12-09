@@ -3,24 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Iterable
 
 import numpy as np
 import pandas as pd
 from scipy.stats import spearmanr
 
-CONSTRUCTOR_LINEAGE_MAP: dict[str, str] = {
-    "TORO ROSSO": "ALPHATAURI",
-    "SCUDERIA TORO ROSSO": "ALPHATAURI",
-    "RB": "ALPHATAURI",
-    "RACING BULLS": "ALPHATAURI",
-    "RENAULT": "ALPINE",
-    "FORCE INDIA": "ASTON MARTIN",
-    "RACING POINT": "ASTON MARTIN",
-    "SAUBER": "ALFA ROMEO",
-    "ALFA ROMEO RACING": "ALFA ROMEO",
-    "KICK SAUBER": "ALFA ROMEO",
-    "AUDI": "ALFA ROMEO",
-}
+from src.data.vocab import to_model_label
 
 CAR_DNF_KEYWORDS = (
     "engine",
@@ -89,8 +78,12 @@ def load_parquet_table(raw_dir: Path, table_name: str) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def filter_sunday_races(sessions: pd.DataFrame) -> pd.DataFrame:
-    """Keep only Sunday Grand Prix Race sessions from 2018-2024."""
+def filter_sunday_races(sessions: pd.DataFrame, years: Iterable[int] | None = None) -> pd.DataFrame:
+    """Keep only Sunday Grand Prix Race sessions, optionally restricted to ``years``.
+
+    ``years=None`` keeps every season present in ``sessions``; pass ``config.TRAIN_YEARS`` for the
+    training window or ``[year]`` for a single evaluation season.
+    """
     session_col = next(
         (c for c in ("session_type", "session_name", "session_kind", "session") if c in sessions.columns),
         None,
@@ -103,7 +96,10 @@ def filter_sunday_races(sessions: pd.DataFrame) -> pd.DataFrame:
 
     if "year" in races.columns:
         races["year"] = pd.to_numeric(races["year"], errors="coerce")
-        races = races.loc[races["year"].between(2018, 2024)].copy()
+        if years is not None:
+            races = races.loc[races["year"].isin(list(years))].copy()
+        else:
+            races = races.loc[races["year"].notna()].copy()
         races["year"] = races["year"].astype(int)
 
     races = races.drop_duplicates(subset=["session_key"]).reset_index(drop=True)
@@ -111,9 +107,8 @@ def filter_sunday_races(sessions: pd.DataFrame) -> pd.DataFrame:
 
 
 def standardize_constructor_id(team_series: pd.Series) -> pd.Series:
-    """Uppercase team names and apply 2018-2024 historical constructor lineage mapping."""
-    cleaned = team_series.astype("string").str.strip().str.upper().fillna("UNKNOWN")
-    return cleaned.replace(CONSTRUCTOR_LINEAGE_MAP)
+    """Map team names / cleaned slugs to the model-facing constructor label (see ``src.data.vocab``)."""
+    return to_model_label(team_series)
 
 
 def classify_dnf_status(status_series: pd.Series) -> tuple[pd.Series, pd.Series]:

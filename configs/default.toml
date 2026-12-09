@@ -1,0 +1,21 @@
+# Central project configuration (read by src/config.py).
+# Change the training window here instead of editing the code.
+
+[years]
+# Seasons used to fit the models (inclusive).
+train_first = 2018
+train_last = 2024
+# Out-of-sample seasons that are evaluated / predicted (ingested from the F1Archive API).
+eval = [2025, 2026]
+# First validation season of the expanding-window Walk-Forward CV.
+walk_forward_start = 2021
+
+[paths]
+# Relative paths are resolved against the project root.
+raw = "data/raw-training-data"        # immutable F1Archive export (parquet)
+api_cache = "data/api_cache"          # per-season tables as downloaded from the API
+raw_api = "data/raw-api"              # API seasons converted to the raw schema (src/data/ingest.py)
+cleaned = "data/cleaned-training-data"
+priors = "data/processed_priors"
+datasets = "data/datasets"
+models = "models"

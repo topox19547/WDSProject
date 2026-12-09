@@ -19,6 +19,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.models.common import (
     enforce_podium_win_coherence,
     enforce_podium_win_coherence_contiguous,
@@ -30,7 +31,7 @@ from src.models.model_b.features import (
     HEAD2_FEATURES,
 )
 
-DEFAULT_BUNDLE_PATH = Path("models/model_b_bundle.joblib")
+DEFAULT_BUNDLE_PATH = config.MODELS_DIR / "model_b_bundle.joblib"
 RANDOM_STATE = 42
 DEFAULT_DECAY = 0.25
 DEFAULT_L1_WEIGHT = 0.65

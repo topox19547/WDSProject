@@ -12,24 +12,22 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from src.data.clean_training_data import DEFAULT_OUT_DIR, MAX_VALID_SESSION_TS_NS, ensure_cleaned_data
-from src.data.f1archive import F1ArchiveClient
-from src.models.common import fill_unranked_positions, filter_sunday_races, load_parquet_table
+from src import config
+from src.data.clean_training_data import DEFAULT_OUT_DIR, MAX_VALID_SESSION_TS_NS, ensure_cleaned_data, require_year
+from src.data.vocab import normalize_driver_name
+from src.models.common import filter_sunday_races, load_parquet_table
 from src.models.model_a_plus.features import (
     BASE_FEATURES as MODEL_A_PLUS_FEATURES,
     DEFAULT_TRAIN_CACHE_PATH as MODEL_A_PLUS_CACHE_PATH,
-    _extract_best_qual_ns,
-    _normalize_constructor,
-    _normalize_driver_name,
+    build_eval_year_dataset as build_model_a_plus_eval_dataset,
     build_or_load_train_dataset as build_or_load_model_a_plus_dataset,
-    engineer_pre_race_features,
-    load_2018_2024_raw,
 )
 
 DEFAULT_DATA_DIR = DEFAULT_OUT_DIR
-DEFAULT_PRIORS_DIR = Path("data/processed_priors")
-DEFAULT_API_CACHE_DIR = Path("data/api_cache")
-DEFAULT_TRAIN_CACHE_PATH = Path("data/datasets/model_b_train_2018_2024.parquet")
+DEFAULT_PRIORS_DIR = config.PRIORS_DIR
+DEFAULT_TRAIN_CACHE_PATH = config.DATASETS_DIR / f"model_b_train_{config.TRAIN_TAG}.parquet"
+# Bump when the feature pipeline changes so stale evaluation caches are never reused silently.
+EVAL_CACHE_VERSION = "v2"
 
 WET_COMPOUNDS = {"INTERMEDIATE", "WET"}
 RED_FLAG_PIT_MAX_SEC = 90.0
@@ -238,31 +236,21 @@ def _assemble_lap_by_lap_features(
         drv_name_src = drv_name_src.fillna(race_drv["abbreviation"])
     if "driver_id" in race_drv.columns:
         drv_name_src = drv_name_src.fillna(race_drv["driver_id"])
-    race_drv["canon_driver_id"] = _normalize_driver_name(drv_name_src)
+    race_drv["canon_driver_id"] = normalize_driver_name(drv_name_src)
     if "driver_id" not in race_drv.columns:
         race_drv["driver_id"] = race_drv["canon_driver_id"]
     race_drv = race_drv.drop_duplicates(["session_key", "driver_number_key"])
 
     # Filter laps to Sunday races and drop incomplete retirement laps with missing official position
     df = laps.loc[laps["session_key"].isin(race_keys)].copy()
-    if "lap_start_ns" not in df.columns and "start_ns" in df.columns:
-        df["lap_start_ns"] = df["start_ns"]
-    if "lap_end_ns" not in df.columns and "end_ns" in df.columns:
-        df["lap_end_ns"] = df["end_ns"]
-    drv_num_col = "driver_number" if "driver_number" in df.columns else "driver"
-    df["driver_number_key"] = _normalize_driver_number_key(df[drv_num_col])
-    df["lap_number"] = pd.to_numeric(df["lap"] if "lap" in df.columns else df["lap_number"], errors="coerce")
+    df["driver_number_key"] = _normalize_driver_number_key(df["driver_number"])
+    df["lap_number"] = pd.to_numeric(df["lap"], errors="coerce")
     df["lap_position"] = pd.to_numeric(df["position"], errors="coerce")
     df["lap_end_ns_num"] = pd.to_numeric(df["lap_end_ns"], errors="coerce")
     df = df.loc[df["lap_position"].notna() & (df["lap_number"] >= 1) & df["lap_end_ns_num"].notna()].copy()
     df["lap_number"] = df["lap_number"].astype(int)
     df["lap_position"] = df["lap_position"].astype(int)
     df = df.drop_duplicates(subset=["session_key", "driver_number_key", "lap_number"], keep="last")
-
-    # Preserve API-supplied tyre_age if present (cleaned-training-data gets tyre_age from stints.parquet)
-    has_lap_tyre_age = "tyre_age" in df.columns
-    if has_lap_tyre_age:
-        df["_lap_tyre_age"] = pd.to_numeric(df["tyre_age"], errors="coerce")
 
     # Attach canonical driver_id & Jolpica driver_id (needed to join pit_stops)
     df = df.merge(
@@ -273,7 +261,7 @@ def _assemble_lap_by_lap_features(
         how="left",
     )
     abbr_fallback = (
-        _normalize_driver_name(df["abbreviation"])
+        normalize_driver_name(df["abbreviation"])
         if "abbreviation" in df.columns
         else pd.Series(pd.NA, index=df.index, dtype="string")
     )
@@ -405,25 +393,16 @@ def _assemble_lap_by_lap_features(
         else pd.DataFrame()
     )
     if not race_stints.empty:
-        stint_drv_col = "driver_number" if "driver_number" in race_stints.columns else "driver"
-        stint_ts_col = "ts_ns" if "ts_ns" in race_stints.columns else "from_ns"
         race_stints["session_key"] = race_stints["session_key"].astype(str)
-        race_stints["driver_number_key"] = _normalize_driver_number_key(race_stints[stint_drv_col]).astype(str)
-        race_stints["ts_ns"] = pd.to_numeric(race_stints[stint_ts_col], errors="coerce")
+        race_stints["driver_number_key"] = _normalize_driver_number_key(race_stints["driver_number"]).astype(str)
+        race_stints["ts_ns"] = pd.to_numeric(race_stints["ts_ns"], errors="coerce")
         race_stints = race_stints.loc[
             race_stints["ts_ns"].notna()
             & (race_stints["ts_ns"] >= 0)
             & (race_stints["ts_ns"] < MAX_VALID_SESSION_TS_NS)
         ].copy()
         race_stints["ts_ns"] = race_stints["ts_ns"].astype("int64")
-        if "stint_age" not in race_stints.columns:
-            race_stints["stint_age"] = np.nan
-        if "start_lap" not in race_stints.columns:
-            race_stints["start_lap"] = np.nan
-        if "compound" in race_stints.columns:
-            race_stints["_stint_compound"] = race_stints["compound"].astype("string").str.strip().str.upper()
-        else:
-            race_stints["_stint_compound"] = pd.NA
+        race_stints["_stint_compound"] = race_stints["compound"].astype("string").str.strip().str.upper()
         race_stints = race_stints.sort_values(["ts_ns", "stint"], kind="mergesort")
 
         laps_for_stint = pd.DataFrame(
@@ -453,10 +432,7 @@ def _assemble_lap_by_lap_features(
         df["stint_number"] = np.nan
         stint_age_vals = pd.Series(np.nan, index=df.index)
 
-    if has_lap_tyre_age:
-        df["tyre_age"] = pd.to_numeric(stint_age_vals, errors="coerce").fillna(df["_lap_tyre_age"])
-    else:
-        df["tyre_age"] = pd.to_numeric(stint_age_vals, errors="coerce")
+    df["tyre_age"] = pd.to_numeric(stint_age_vals, errors="coerce")
 
     df["is_wet_tyre"] = df["compound"].isin(WET_COMPOUNDS).astype(np.int8)
 
@@ -483,19 +459,11 @@ def _assemble_lap_by_lap_features(
     if not ps.empty:
         ps["duration_s"] = pd.to_numeric(ps["duration_ns"], errors="coerce").astype(float) / 1e9
         ps["lap"] = pd.to_numeric(ps["lap"], errors="coerce")
-        if "driver_number" in ps.columns:
-            ps["driver_number_key"] = _normalize_driver_number_key(ps["driver_number"])
-        else:
-            ps["driver_number_key"] = pd.NA
-        if ps["driver_number_key"].isna().any() and "driver_id" in ps.columns:
-            ps = ps.merge(
-                race_drv[["session_key", "driver_id", "driver_number_key"]].rename(
-                    columns={"driver_number_key": "_drv_num_lookup"}
-                ),
-                on=["session_key", "driver_id"],
-                how="left",
-            )
-            ps["driver_number_key"] = ps["driver_number_key"].fillna(ps["_drv_num_lookup"])
+        ps = ps.merge(
+            race_drv[["session_key", "driver_id", "driver_number_key"]],
+            on=["session_key", "driver_id"],
+            how="left",
+        )
 
         lap_red_flag = df[["session_key", "driver_number_key", "lap_number", "track_status_clean"]].rename(
             columns={"lap_number": "lap"}
@@ -721,11 +689,18 @@ def _assemble_lap_by_lap_features(
 def build_lap_by_lap_dataset(
     data_dir: Path = DEFAULT_DATA_DIR,
     priors_dir: Path = DEFAULT_PRIORS_DIR,
+    years: tuple[int, ...] | list[int] | None = None,
+    df_pre: pd.DataFrame | None = None,
     model_a_plus_cache: Path = MODEL_A_PLUS_CACHE_PATH,
     refresh_pre_race: bool = False,
 ) -> pd.DataFrame:
-    """Assemble the strictly causal 2018-2024 lap-by-lap Model B dataset from cleaned-training-data."""
+    """Assemble the strictly causal lap-by-lap Model B dataset for ``years`` from the cleaned tables.
+
+    One code path for every season: the 2018-2024 export and the converted API seasons are read
+    from the same cleaned parquet files. ``years=None`` builds the training window.
+    """
     ensure_cleaned_data(data_dir)
+    years = tuple(config.TRAIN_YEARS if years is None else years)
 
     sessions = load_parquet_table(data_dir, "sessions")
     drivers = load_parquet_table(data_dir, "drivers")
@@ -735,11 +710,12 @@ def build_lap_by_lap_dataset(
     weather = load_parquet_table(data_dir, "weather")
     race_control = load_parquet_table(data_dir, "race_control")
 
-    races = filter_sunday_races(sessions).copy()
+    races = filter_sunday_races(sessions, years).copy()
     races["total_race_laps"] = pd.to_numeric(races["total_laps"], errors="coerce")
     races["circuit_pit_loss_sec"] = _build_lagged_circuit_pit_loss(races, priors_dir)
 
-    df_pre = build_or_load_model_a_plus_dataset(data_dir, model_a_plus_cache, refresh=refresh_pre_race)
+    if df_pre is None:
+        df_pre = build_or_load_model_a_plus_dataset(data_dir, model_a_plus_cache, refresh=refresh_pre_race)
     return _assemble_lap_by_lap_features(
         races=races,
         race_drv=drivers,
@@ -752,280 +728,42 @@ def build_lap_by_lap_dataset(
     )
 
 
-_API_CACHE_TABLES = (
-    "sessions",
-    "results",
-    "qualifying_results",
-    "laps",
-    "stints",
-    "pit_stops",
-    "weather",
-    "race_control",
-)
-
-
-def fetch_api_season_tables(
-    year: int,
-    api_cache_dir: Path = DEFAULT_API_CACHE_DIR,
-    refresh: bool = False,
-) -> dict[str, pd.DataFrame]:
-    """Fetch (or load cached) lap-by-lap race tables for an out-of-sample season from F1Archive API."""
-    year_dir = api_cache_dir / str(year)
-    if not refresh and all((year_dir / f"{t}.parquet").exists() for t in _API_CACHE_TABLES):
-        return {t: pd.read_parquet(year_dir / f"{t}.parquet") for t in _API_CACHE_TABLES}
-
-    client = F1ArchiveClient()
-    season = client.get_season(year)
-    gp_events = [e for e in season.get("events", []) if not e.get("is_testing")]
-
-    sessions_rows: list[dict[str, object]] = []
-    results_frames: list[pd.DataFrame] = []
-    qual_frames: list[pd.DataFrame] = []
-    laps_frames: list[pd.DataFrame] = []
-    stints_frames: list[pd.DataFrame] = []
-    pits_frames: list[pd.DataFrame] = []
-    weather_frames: list[pd.DataFrame] = []
-    rc_frames: list[pd.DataFrame] = []
-
-    print(f"Fetching {year} season telemetry from F1Archive API ({len(gp_events)} events)...")
-    for event in gp_events:
-        slug = event["slug"]
-        rnd = int(event.get("round", 0))
-        sessions_list = event.get("sessions", [])
-        session_slugs = {(s.get("slug") or s.get("session_slug") or s.get("name", "")).lower() for s in sessions_list}
-        if "race" not in session_slugs:
-            continue
-
-        try:
-            race_res = client.get_session_results(year, slug, "race")
-        except Exception:
-            continue
-        if race_res.empty:
-            continue
-
-        try:
-            race_laps = client.get_session_laps(year, slug, "race", convert_durations=False)
-        except Exception:
-            continue
-        if race_laps.empty:
-            continue
-
-        session_key = f"{year}-{slug}-race"
-        race_res = race_res.copy()
-        race_res["session_key"] = session_key
-        race_res["year"] = year
-        race_res["round"] = rnd
-        race_res["circuit"] = str(event.get("circuit", "UNKNOWN")).strip()
-        race_res["circuit_key"] = str(event.get("circuit_key", event.get("circuit", "UNKNOWN"))).strip().upper()
-        results_frames.append(race_res)
-
-        total_laps = pd.to_numeric(race_res.get("laps"), errors="coerce").max()
-        if pd.isna(total_laps):
-            total_laps = pd.to_numeric(race_laps.get("lap"), errors="coerce").max()
-        sessions_rows.append(
-            {
-                "session_key": session_key,
-                "year": year,
-                "round": rnd,
-                "slug": slug,
-                "circuit": str(event.get("circuit", "UNKNOWN")).strip(),
-                "circuit_key": str(event.get("circuit_key", event.get("circuit", "UNKNOWN"))).strip().upper(),
-                "total_laps": int(total_laps) if pd.notna(total_laps) else 0,
-            }
-        )
-
-        # Qualifying results (for Model A+ pre-race features)
-        if "qualifying" in session_slugs:
-            try:
-                q_res = client.get_session_results(year, slug, "qualifying")
-                if not q_res.empty:
-                    q_res = q_res.copy()
-                    q_res["session_key"] = session_key
-                    q_res["year"] = year
-                    q_res["round"] = rnd
-                    qual_frames.append(q_res)
-            except Exception:
-                pass
-
-        race_laps = race_laps.copy()
-        race_laps["session_key"] = session_key
-        laps_frames.append(race_laps)
-
-        for ep_name, target_list, fn in (
-            ("stints", stints_frames, lambda s=slug: client.get_stints(year, s, "race")),
-            ("pit_stops", pits_frames, lambda s=slug: client.get_pit_stops(year, s, "race")),
-            ("weather", weather_frames, lambda s=slug: client.get_weather(year, s, "race")),
-            ("race_control", rc_frames, lambda s=slug: client.get_race_control(year, s, "race")),
-        ):
-            try:
-                tbl = fn()
-                if not tbl.empty:
-                    tbl = tbl.copy()
-                    tbl["session_key"] = session_key
-                    target_list.append(tbl)
-            except Exception:
-                pass
-
-        print(f"  [R{rnd:02d}] {session_key}: {len(race_laps)} laps")
-
-    if not sessions_rows:
-        raise ValueError(f"No completed races with lap data found for {year}.")
-
-    tables = {
-        "sessions": pd.DataFrame(sessions_rows),
-        "results": pd.concat(results_frames, ignore_index=True),
-        "qualifying_results": pd.concat(qual_frames, ignore_index=True) if qual_frames else pd.DataFrame(columns=["session_key", "driver_number"]),
-        "laps": pd.concat(laps_frames, ignore_index=True),
-        "stints": pd.concat(stints_frames, ignore_index=True) if stints_frames else pd.DataFrame(columns=["session_key"]),
-        "pit_stops": pd.concat(pits_frames, ignore_index=True) if pits_frames else pd.DataFrame(columns=["session_key"]),
-        "weather": pd.concat(weather_frames, ignore_index=True) if weather_frames else pd.DataFrame(columns=["session_key"]),
-        "race_control": pd.concat(rc_frames, ignore_index=True) if rc_frames else pd.DataFrame(columns=["session_key"]),
-    }
-
-    year_dir.mkdir(parents=True, exist_ok=True)
-    for name, df_tbl in tables.items():
-        # Convert object columns that mix None/str cleanly before writing parquet
-        out_tbl = df_tbl.copy()
-        for col in out_tbl.columns:
-            if out_tbl[col].dtype == object:
-                out_tbl[col] = out_tbl[col].astype("string")
-        out_tbl.to_parquet(year_dir / f"{name}.parquet", index=False)
-
-    print(f"Cached {year} API tables ({len(sessions_rows)} races) to: {year_dir}")
-    return tables
-
-
-def _impute_zero_circuit_keys(raw: pd.DataFrame, data_dir: Path) -> pd.Series:
-    """Impute circuit_key == '0' in API responses using known circuit -> circuit_key from cleaned sessions."""
-    ck = raw["circuit_key"].astype("string").str.strip().str.upper().fillna("UNKNOWN")
-    zero_mask = ck.isin(["0", "", "UNKNOWN", "NAN", "<NA>"])
-    if zero_mask.any() and "circuit" in raw.columns:
-        sess_path = data_dir / "sessions.parquet"
-        if sess_path.exists():
-            hist_s = pd.read_parquet(sess_path, columns=["circuit", "circuit_key"])
-            hist_s = hist_s.loc[pd.to_numeric(hist_s["circuit_key"], errors="coerce").fillna(0) > 0].copy()
-            lookup = (
-                hist_s.assign(_c=hist_s["circuit"].astype(str).str.strip().str.lower())
-                .drop_duplicates("_c")
-                .set_index("_c")["circuit_key"]
-                .astype(int)
-                .astype(str)
-            )
-            imputed = raw.loc[zero_mask, "circuit"].astype(str).str.strip().str.lower().map(lookup)
-            ck = ck.mask(zero_mask & imputed.notna(), imputed.astype("string"))
-    return ck
-
-
-def _format_api_results_for_pre_race(
-    results_tbl: pd.DataFrame,
-    qual_tbl: pd.DataFrame | None,
-    data_dir: Path = DEFAULT_DATA_DIR,
-) -> pd.DataFrame:
-    """Normalize cached API race + qualifying results into Model A+ raw schema."""
-    raw = results_tbl.copy()
-    raw["driver_number_key"] = _normalize_driver_number_key(raw["driver_number"])
-    if qual_tbl is not None and not qual_tbl.empty:
-        q = qual_tbl.copy()
-        q["driver_number_key"] = _normalize_driver_number_key(q["driver_number"])
-        q["q_best_ns"] = _extract_best_qual_ns(q)
-        q_lookup = q[["session_key", "driver_number_key", "q_best_ns"]].drop_duplicates(["session_key", "driver_number_key"])
-        raw = raw.merge(q_lookup, on=["session_key", "driver_number_key"], how="left")
-    else:
-        raw["q_best_ns"] = np.nan
-
-    driver_name = raw["full_name"] if "full_name" in raw.columns else pd.Series(pd.NA, index=raw.index)
-    if "abbreviation" in raw.columns:
-        driver_name = driver_name.fillna(raw["abbreviation"])
-    if "name_acronym" in raw.columns:
-        driver_name = driver_name.fillna(raw["name_acronym"])
-    if "driver_id" in raw.columns:
-        driver_name = driver_name.fillna(raw["driver_id"])
-
-    grid_col = "grid" if "grid" in raw.columns else "grid_position"
-    grid_num = pd.to_numeric(raw[grid_col], errors="coerce")
-    grid_position = grid_num.where(grid_num > 0, np.nan).fillna(20).astype(int)
-    final_position = fill_unranked_positions(raw)
-
-    return pd.DataFrame(
-        {
-            "session_key": raw["session_key"].astype("string"),
-            "year": raw["year"].astype(int),
-            "round": raw["round"].astype(int),
-            "driver_id": _normalize_driver_name(driver_name),
-            "constructor_id": _normalize_constructor(raw["team_name"]),
-            "circuit_key": _impute_zero_circuit_keys(raw, data_dir),
-            "grid_position": grid_position,
-            "q_best_ns": raw["q_best_ns"].astype(float),
-            "final_position": final_position,
-            "is_winner": (final_position == 1).astype(int),
-            "is_podium": (final_position <= 3).astype(int),
-            "status": raw["status"].astype("string") if "status" in raw.columns else "",
-        }
-    )
-
-
-def _build_pre_race_from_api_tables(
-    data_dir: Path,
-    results_tbl: pd.DataFrame,
-    qual_tbl: pd.DataFrame,
-    target_year: int,
-    api_cache_dir: Path = DEFAULT_API_CACHE_DIR,
-) -> pd.DataFrame:
-    """Compute strictly lagged Model A+ pre-race features for target_year using 2018..(target_year-1) + target_year."""
-    frames: list[pd.DataFrame] = [load_2018_2024_raw(data_dir)]
-
-    # Chain intermediate seasons (e.g. 2025 when evaluating 2026) so rolling form features are never stale
-    for prev_yr in range(2025, target_year):
-        prev_tables = fetch_api_season_tables(prev_yr, api_cache_dir=api_cache_dir, refresh=False)
-        frames.append(_format_api_results_for_pre_race(prev_tables["results"], prev_tables["qualifying_results"], data_dir=data_dir))
-
-    frames.append(_format_api_results_for_pre_race(results_tbl, qual_tbl, data_dir=data_dir))
-    combined = pd.concat(frames, ignore_index=True)
-    featured = engineer_pre_race_features(combined)
-    return featured.loc[featured["year"] == target_year].reset_index(drop=True)
+def eval_cache_path(target_year: int) -> Path:
+    return config.DATASETS_DIR / f"model_b_eval_{target_year}_{EVAL_CACHE_VERSION}.parquet"
 
 
 def build_or_load_eval_year_dataset(
     target_year: int,
     data_dir: Path = DEFAULT_DATA_DIR,
     priors_dir: Path = DEFAULT_PRIORS_DIR,
-    api_cache_dir: Path = DEFAULT_API_CACHE_DIR,
     dataset_cache_path: Path | None = None,
     refresh: bool = False,
-    refresh_api: bool = False,
 ) -> pd.DataFrame:
-    """Build or load the strictly causal lap-by-lap Model B evaluation dataset for an out-of-sample season."""
-    cache_path = dataset_cache_path or Path(f"data/datasets/model_b_test_{target_year}.parquet")
-    if cache_path.exists() and not refresh and not refresh_api:
+    """Build or load the lap-by-lap Model B dataset for an out-of-sample season.
+
+    Uses the same cleaned tables and the same assembly code as the training seasons. The cache is
+    ignored when the cleaned data is newer than the cached file.
+    """
+    cache_path = dataset_cache_path or eval_cache_path(target_year)
+    cleaned_marker = data_dir / "sessions.parquet"
+    cache_fresh = (
+        cache_path.exists()
+        and not refresh
+        and (not cleaned_marker.exists() or cache_path.stat().st_mtime >= cleaned_marker.stat().st_mtime)
+    )
+    if cache_fresh:
         df = pd.read_parquet(cache_path)
         if all(col in df.columns for col in HEAD1_FEATURES):
             for col in CATEGORICAL_COLUMNS:
                 df[col] = df[col].astype("category")
             return df
 
-    ensure_cleaned_data(data_dir)
-    tables = fetch_api_season_tables(target_year, api_cache_dir=api_cache_dir, refresh=refresh_api)
-
-    races = tables["sessions"].copy()
-    races["total_race_laps"] = pd.to_numeric(races["total_laps"], errors="coerce")
-    races["circuit_pit_loss_sec"] = _build_lagged_circuit_pit_loss(races, priors_dir)
-
-    df_pre = _build_pre_race_from_api_tables(
+    require_year(target_year, data_dir)
+    df_pre = build_model_a_plus_eval_dataset(data_dir, target_year)
+    df = build_lap_by_lap_dataset(
         data_dir=data_dir,
-        results_tbl=tables["results"],
-        qual_tbl=tables["qualifying_results"],
-        target_year=target_year,
-        api_cache_dir=api_cache_dir,
-    )
-
-    df = _assemble_lap_by_lap_features(
-        races=races,
-        race_drv=tables["results"],
-        laps=tables["laps"],
-        stints=tables["stints"],
-        pit_stops=tables["pit_stops"],
-        weather=tables["weather"],
-        race_control=tables["race_control"],
+        priors_dir=priors_dir,
+        years=[target_year],
         df_pre=df_pre,
     )
 
@@ -1040,7 +778,7 @@ def build_or_load_train_dataset(
     priors_dir: Path = DEFAULT_PRIORS_DIR,
     refresh: bool = False,
 ) -> pd.DataFrame:
-    """Build or load the cached 2018-2024 Model B lap-by-lap dataset."""
+    """Build or load the cached Model B lap-by-lap training dataset (``config.TRAIN_YEARS``)."""
     if cache_path.exists() and not refresh:
         df = pd.read_parquet(cache_path)
         if all(col in df.columns for col in HEAD1_FEATURES):

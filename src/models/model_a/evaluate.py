@@ -16,6 +16,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.data.f1archive import F1ArchiveClient
 from src.models.common import (
     align_categories,
@@ -27,9 +28,9 @@ from src.models.common import (
     standardize_constructor_id,
 )
 
-DEFAULT_TRAIN_PATH = Path("data/datasets/model_a_train_2018_2024.parquet")
-DEFAULT_TEST_2025_PATH = Path("data/datasets/model_a_test_2025.parquet")
-DEFAULT_BUNDLE_PATH = Path("models/model_a_bundle.joblib")
+DEFAULT_TRAIN_PATH = config.DATASETS_DIR / f"model_a_train_{config.TRAIN_TAG}.parquet"
+DEFAULT_TEST_2025_PATH = config.DATASETS_DIR / "model_a_test_2025.parquet"
+DEFAULT_BUNDLE_PATH = config.MODELS_DIR / "model_a_bundle.joblib"
 
 
 def fetch_season_dataset(year: int, cache_path: Path, refresh: bool = False) -> pd.DataFrame:
@@ -248,14 +249,14 @@ def evaluate_on_year(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate Model A on an out-of-sample F1 season.")
-    parser.add_argument("--year", type=int, default=2025, help="Season year to evaluate (e.g. 2025 or 2026).")
+    parser.add_argument("--year", type=int, default=config.EVAL_YEARS[0], help="Season year to evaluate (e.g. 2025 or 2026).")
     parser.add_argument("--train-dataset", type=Path, default=DEFAULT_TRAIN_PATH)
     parser.add_argument("--test-dataset", type=Path, default=None, help="Cache path for fetched season parquet.")
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE_PATH)
     parser.add_argument("--refresh", action="store_true", help="Re-fetch season data from F1Archive API.")
     args = parser.parse_args()
 
-    test_path = args.test_dataset or Path(f"data/datasets/model_a_test_{args.year}.parquet")
+    test_path = args.test_dataset or config.DATASETS_DIR / f"model_a_test_{args.year}.parquet"
     evaluate_on_year(args.year, args.train_dataset, test_path, args.bundle, refresh=args.refresh)
 
 

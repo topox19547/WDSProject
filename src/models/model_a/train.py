@@ -19,6 +19,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.models.common import (
     compute_group_sizes,
     enforce_podium_win_coherence,
@@ -27,8 +28,8 @@ from src.models.common import (
     rank_scores_to_positions,
 )
 
-DEFAULT_DATASET_PATH = Path("data/datasets/model_a_train_2018_2024.parquet")
-DEFAULT_BUNDLE_PATH = Path("models/model_a_bundle.joblib")
+DEFAULT_DATASET_PATH = config.DATASETS_DIR / f"model_a_train_{config.TRAIN_TAG}.parquet"
+DEFAULT_BUNDLE_PATH = config.MODELS_DIR / "model_a_bundle.joblib"
 
 FEATURE_COLUMNS = ["grid_position", "driver_id", "constructor_id", "circuit_key"]
 CATEGORICAL_COLUMNS = ["driver_id", "constructor_id", "circuit_key"]
@@ -183,7 +184,7 @@ def print_metrics_table(metrics: dict[str, dict[str, float]]) -> None:
     w = metrics["win"]
     p = metrics["podium"]
 
-    print("\n=== Model A 5-Fold Race-Grouped CV Results (2018-2024) ===")
+    print(f"\n=== Model A 5-Fold Race-Grouped CV Results ({config.TRAIN_FIRST_YEAR}-{config.TRAIN_LAST_YEAR}) ===")
     print("\n1) Finishing Order Ranking")
     print(f"{'Model':<32} {'Spearman rho':>14} {'Position MAE':>14}")
     print("-" * 62)

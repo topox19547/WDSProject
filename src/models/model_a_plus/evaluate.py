@@ -17,6 +17,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.models.common import align_categories, mean_per_race_spearman, normalize_race_probabilities
 from src.models.model_a_plus.features import (
     CATEGORICAL_COLUMNS,
@@ -54,7 +55,7 @@ def report_metrics(
     )
 
 
-def run_walk_forward_cv(df_18_24: pd.DataFrame, start_val_year: int = 2021) -> None:
+def run_walk_forward_cv(df_18_24: pd.DataFrame, start_val_year: int = config.WALK_FORWARD_START_YEAR) -> None:
     """Run expanding-window temporal Walk-Forward CV across seasons (strictly past -> future)."""
     val_years = sorted(y for y in df_18_24["year"].unique() if y >= start_val_year)
     val_frames: list[pd.DataFrame] = []
@@ -111,7 +112,7 @@ def evaluate_out_of_sample(
     models: tuple[Any, Any, Any, LogisticRegression, LogisticRegression],
     target_year: int,
 ) -> None:
-    """Evaluate Model A+ (trained strictly on 2018-2024) on an out-of-sample season."""
+    """Evaluate Model A+ (trained strictly on the configured training years) on an out-of-sample season."""
     cat_dtypes = {col: df_train[col].dtype for col in CATEGORICAL_COLUMNS}
     df_test = align_categories(df_test, cat_dtypes)
 
@@ -129,12 +130,12 @@ def evaluate_out_of_sample(
 
     print(f"\n=== {target_year} Out-of-Sample Comparison ({df_test['session_key'].nunique()} races) ===")
     report_metrics(f"{target_year} Baseline (Grid / LogReg)", df_test, grid_pos, p_win_grid, p_pod_grid)
-    report_metrics(f"{target_year} Model A+ (2018-2024)", df_test, pred_pos, p_win, p_pod)
+    report_metrics(f"{target_year} Model A+ ({config.TRAIN_FIRST_YEAR}-{config.TRAIN_LAST_YEAR})", df_test, pred_pos, p_win, p_pod)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate a saved Model A+ bundle on out-of-sample season(s).")
-    parser.add_argument("--years", type=int, nargs="+", default=[2025], help="Out-of-sample years to evaluate.")
+    parser.add_argument("--years", type=int, nargs="+", default=list(config.EVAL_YEARS), help="Out-of-sample years to evaluate.")
     parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
     parser.add_argument("--cache", type=Path, default=DEFAULT_TRAIN_CACHE_PATH)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE_PATH)

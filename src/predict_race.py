@@ -16,6 +16,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.data.clean_training_data import DEFAULT_OUT_DIR, ensure_cleaned_data
 from src.data.f1archive import F1ArchiveClient
 from src.models.common import (
@@ -415,7 +416,7 @@ def main() -> None:
 
     bundle = joblib.load(bundle_path)
     if model_version == "b":
-        if year <= 2024:
+        if year <= config.TRAIN_LAST_YEAR:
             df_b_all = build_or_load_model_b_dataset(data_dir=DEFAULT_RAW_DIR, cache_path=args.b_train_dataset)
             df_year = df_b_all.loc[df_b_all["year"] == year].reset_index(drop=True)
         else:
@@ -429,7 +430,7 @@ def main() -> None:
         return
 
     if model_version == "a+":
-        if year <= 2024 and args.plus_train_dataset.exists():
+        if year <= config.TRAIN_LAST_YEAR and args.plus_train_dataset.exists():
             df_all = pd.read_parquet(args.plus_train_dataset)
             df_year = df_all.loc[df_all["year"] == year].reset_index(drop=True)
         else:

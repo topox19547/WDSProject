@@ -1,8 +1,12 @@
 """Clean raw F1Archive parquet exports from raw-training-data into cleaned-training-data.
 
 Usage:
-    python -m src.data.clean_training_data
-    python src/data/clean_training_data.py --raw-dir data/raw-training-data --out-dir data/cleaned-training-data
+    python -m src.data.clean_training_data        # static export + every converted API season
+    python -m src.data.clean_training_data --raw-dir data/raw-training-data --out-dir data/cleaned-training-data
+    python -m src.data.clean_training_data --no-api   # static export only
+
+Seasons that come from the live API (2025+) must first be converted to the raw schema with
+``python -m src.data.ingest``; they then go through exactly the same cleaning rules.
 
 Fixes documented inconsistencies in the F1Archive export while preserving the
 original 9-table parquet layout and column names so cleaned-training-data can be
@@ -15,14 +19,17 @@ import argparse
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import re
 from typing import Any
+import warnings
 
 import numpy as np
 import pandas as pd
 
-DEFAULT_RAW_DIR = Path("data/raw-training-data")
-DEFAULT_OUT_DIR = Path("data/cleaned-training-data")
+from src import config
+from src.data.vocab import constructor_names_by_id, constructor_slug, resolve_constructor
+
+DEFAULT_RAW_DIR = config.RAW_DIR
+DEFAULT_OUT_DIR = config.CLEANED_DIR
 
 REQUIRED_CLEANED_FILES = (
     "sessions.parquet",
@@ -39,37 +46,17 @@ REQUIRED_CLEANED_FILES = (
 MAX_VALID_SESSION_TS_NS = 24 * 3600 * 10**9  # 24h sentinel threshold
 INVALID_COMPOUNDS = {"UNKNOWN", "TEST_SOFT", "TEST_UNKNOWN", ""}
 
-# Canonical constructor_id -> list of historical team names referring to the same constructor lineage
-CONSTRUCTOR_ALIASES: dict[str, list[str]] = {
-    "alpine": ["Renault", "Alpine"],
-    "aston_martin": ["Force India", "Racing Point", "Aston Martin"],
-    "ferrari": ["Ferrari"],
-    "haas": ["Haas F1 Team"],
-    "mclaren": ["McLaren"],
-    "mercedes": ["Mercedes"],
-    "rb": ["Toro Rosso", "AlphaTauri", "RB"],
-    "red_bull": ["Red Bull Racing"],
-    "sauber": ["Sauber", "Alfa Romeo Racing", "Alfa Romeo", "Kick Sauber"],
-    "williams": ["Williams"],
-}
-
-
-def _slugify_constructor(name: str) -> str:
-    """Fallback slug generator if an unseen constructor name appears in future data."""
-    return re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
-
 
 def build_constructor_mapping(
     tables_with_team_name: list[pd.DataFrame],
 ) -> tuple[dict[str, list[str]], dict[str, str], list[str]]:
-    """Build (constructor_id -> names, team_name -> constructor_id, unmapped_names) across datasets."""
-    id_to_names: dict[str, list[str]] = {
-        cid: list(names) for cid, names in CONSTRUCTOR_ALIASES.items()
-    }
+    """Build (constructor_id -> names, team_name -> constructor_id, unmapped_names) across datasets.
+
+    The vocabulary lives in ``src.data.vocab``; unseen team names get a slug of their own name and
+    are reported in ``unmapped_names`` so they can be added to the vocabulary.
+    """
+    id_to_names = constructor_names_by_id()
     name_to_id: dict[str, str] = {}
-    for cid, names in id_to_names.items():
-        for name in names:
-            name_to_id[name] = cid
 
     observed_names: set[str] = set()
     for df in tables_with_team_name:
@@ -79,11 +66,13 @@ def build_constructor_mapping(
 
     unmapped_names: list[str] = []
     for name in sorted(observed_names):
-        if name not in name_to_id:
-            cid = _slugify_constructor(name)
-            name_to_id[name] = cid
-            id_to_names.setdefault(cid, []).append(name)
-            unmapped_names.append(name)
+        if resolve_constructor(name) is not None:
+            name_to_id[name] = resolve_constructor(name).id
+            continue
+        cid = constructor_slug(name)
+        name_to_id[name] = cid
+        id_to_names.setdefault(cid, []).append(name)
+        unmapped_names.append(name)
 
     # Keep only constructors present in the dataset (preserving ordered alias lists)
     active_ids = {name_to_id[n] for n in observed_names}
@@ -137,14 +126,17 @@ def clean_sessions(sessions: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, Any]
     stats["empty_strings_to_na"] = empty_replaced
 
     # Impute circuit_key == 0 from known non-zero circuit_key values for the same circuit
+    # (case-insensitive: API seasons spell some circuits differently from the static export).
+    circuit_norm = df["circuit"].astype("string").str.strip().str.lower()
     known_ck = (
-        df.loc[df["circuit_key"] > 0, ["circuit", "circuit_key"]]
-        .drop_duplicates("circuit")
-        .set_index("circuit")["circuit_key"]
+        df.loc[df["circuit_key"] > 0]
+        .assign(_c=circuit_norm)
+        .drop_duplicates("_c")
+        .set_index("_c")["circuit_key"]
     )
     zero_ck_mask = df["circuit_key"] == 0
-    imputed_ck = df.loc[zero_ck_mask, "circuit"].map(known_ck)
-    fixable_ck = zero_ck_mask & df["circuit"].isin(known_ck.index)
+    imputed_ck = circuit_norm.map(known_ck)
+    fixable_ck = zero_ck_mask & imputed_ck.notna()
     df.loc[fixable_ck, "circuit_key"] = imputed_ck.loc[fixable_ck].astype("int64")
     stats["circuit_key_imputed"] = int(fixable_ck.sum())
 
@@ -615,22 +607,51 @@ def clean_race_control(race_control: pd.DataFrame) -> tuple[pd.DataFrame, dict[s
     return df, stats
 
 
-def run_pipeline(raw_dir: Path, out_dir: Path, write_report: bool = True) -> dict[str, Any]:
-    """Run the complete cleaning pipeline from raw_dir to out_dir."""
+def _read_raw_tables(raw_dir: Path, extra_raw_dirs: tuple[Path, ...]) -> dict[str, pd.DataFrame]:
+    """Load the 9 raw tables from the static export and append converted API seasons."""
+    tables: dict[str, pd.DataFrame] = {}
+    for fname in REQUIRED_CLEANED_FILES:
+        name = fname.removesuffix(".parquet")
+        base = pd.read_parquet(raw_dir / fname)
+        frames = [base]
+        for extra in extra_raw_dirs:
+            path = extra / fname
+            if path.is_file():
+                part = pd.read_parquet(path)
+                if not part.empty:
+                    frames.append(part)
+        if len(frames) > 1:
+            # Converted seasons are already conformed to the export dtypes (src.data.ingest).
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", FutureWarning)  # all-NA columns of empty API tables
+                base = pd.concat(frames, ignore_index=True)
+        tables[name] = base
+    return tables
+
+
+def run_pipeline(
+    raw_dir: Path,
+    out_dir: Path,
+    write_report: bool = True,
+    extra_raw_dirs: tuple[Path, ...] | list[Path] = (),
+) -> dict[str, Any]:
+    """Run the complete cleaning pipeline from raw_dir (+ converted API seasons) to out_dir."""
     if not raw_dir.exists():
         raise FileNotFoundError(f"Raw data directory not found: {raw_dir}")
+    extra_raw_dirs = tuple(Path(p) for p in extra_raw_dirs)
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    sessions_raw = pd.read_parquet(raw_dir / "sessions.parquet")
-    drivers_raw = pd.read_parquet(raw_dir / "drivers.parquet")
-    results_raw = pd.read_parquet(raw_dir / "results.parquet")
-    stints_raw = pd.read_parquet(raw_dir / "stints.parquet")
-    laps_raw = pd.read_parquet(raw_dir / "laps.parquet")
-    pit_stops_raw = pd.read_parquet(raw_dir / "pit_stops.parquet")
-    weather_raw = pd.read_parquet(raw_dir / "weather.parquet")
-    track_status_raw = pd.read_parquet(raw_dir / "track_status.parquet")
-    race_control_raw = pd.read_parquet(raw_dir / "race_control.parquet")
+    raw = _read_raw_tables(raw_dir, extra_raw_dirs)
+    sessions_raw = raw["sessions"]
+    drivers_raw = raw["drivers"]
+    results_raw = raw["results"]
+    stints_raw = raw["stints"]
+    laps_raw = raw["laps"]
+    pit_stops_raw = raw["pit_stops"]
+    weather_raw = raw["weather"]
+    track_status_raw = raw["track_status"]
+    race_control_raw = raw["race_control"]
 
     constructors_map, constructor_name_to_id, unmapped_constructors = build_constructor_mapping(
         [drivers_raw, results_raw]
@@ -661,7 +682,9 @@ def run_pipeline(raw_dir: Path, out_dir: Path, write_report: bool = True) -> dic
     report: dict[str, Any] = {
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "raw_dir": str(raw_dir),
+        "extra_raw_dirs": [str(p) for p in extra_raw_dirs],
         "out_dir": str(out_dir),
+        "years": sorted(int(y) for y in sessions_clean["year"].unique()),
         "constructors": {
             "file": "constructors.json",
             "count": len(constructors_map),
@@ -691,25 +714,57 @@ def ensure_cleaned_data(
     """Run the cleaning pipeline if cleaned_dir does not exist or is missing required files."""
     if cleaned_dir.exists() and all((cleaned_dir / fname).exists() for fname in REQUIRED_CLEANED_FILES):
         return cleaned_dir
+    extra = config.api_raw_year_dirs()
     print(f"Cleaned data not found in '{cleaned_dir}'. Running cleaning pipeline from '{raw_dir}'...")
-    run_pipeline(raw_dir, cleaned_dir)
+    run_pipeline(raw_dir, cleaned_dir, extra_raw_dirs=extra)
     print(f"Cleaned data ready in '{cleaned_dir}'.")
     return cleaned_dir
 
 
+def cleaned_years(cleaned_dir: Path = DEFAULT_OUT_DIR) -> set[int]:
+    """Seasons present in the cleaned sessions table."""
+    sessions = pd.read_parquet(cleaned_dir / "sessions.parquet", columns=["year"])
+    return {int(y) for y in sessions["year"].dropna().unique()}
+
+
+def require_year(year: int, cleaned_dir: Path = DEFAULT_OUT_DIR) -> None:
+    """Fail early with the exact commands to run when a season is not in the cleaned data."""
+    ensure_cleaned_data(cleaned_dir)
+    if int(year) not in cleaned_years(cleaned_dir):
+        raise FileNotFoundError(
+            f"Season {year} is not in {cleaned_dir}. Ingest and clean it first:\n"
+            f"  python -m src.data.ingest --years {year}\n"
+            f"  python -m src.data.clean_training_data"
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Clean F1Archive raw parquet datasets into cleaned-training-data."
+        description="Clean F1Archive raw parquet datasets (+ converted API seasons) into cleaned-training-data."
     )
     parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR, help="Input directory with raw parquet files.")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Output directory for cleaned parquet files.")
+    parser.add_argument(
+        "--extra-raw-dir",
+        type=Path,
+        action="append",
+        default=None,
+        help="Additional raw-schema season directory (repeatable). Default: every season in data/raw-api.",
+    )
+    parser.add_argument("--no-api", action="store_true", help="Ignore converted API seasons.")
     parser.add_argument("--no-report", action="store_true", help="Do not write cleaning_report.json.")
     args = parser.parse_args()
 
-    report = run_pipeline(args.raw_dir, args.out_dir, write_report=not args.no_report)
+    if args.no_api:
+        extra: list[Path] = []
+    else:
+        extra = args.extra_raw_dir if args.extra_raw_dir is not None else config.api_raw_year_dirs()
+    report = run_pipeline(args.raw_dir, args.out_dir, write_report=not args.no_report, extra_raw_dirs=extra)
 
-    print(f"Cleaned data written to: {args.out_dir}")
+    print(f"Cleaned data written to: {args.out_dir} (seasons: {report['years'][0]}-{report['years'][-1]})")
     print(f"  constructors.json     : {report['constructors']['count']:>7,d} constructors")
+    if report["constructors"]["unmapped_names_slugified"]:
+        print(f"  UNMAPPED team names (add to src/data/vocab.py): {report['constructors']['unmapped_names_slugified']}")
     for fname, stats in report["tables"].items():
         print(f"  {fname:22s}: {stats['rows_in']:>7,d} -> {stats['rows_out']:>7,d} rows")
 

@@ -10,6 +10,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.models.model_a_plus.evaluate import evaluate_out_of_sample, run_walk_forward_cv
 from src.models.model_a_plus.features import (
     DEFAULT_RAW_DIR,
@@ -21,7 +22,7 @@ from src.models.model_a_plus.model import DEFAULT_BUNDLE_PATH, fit_plus_models, 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build, validate, and train Model A+ (strictly 2018-2024 dataset).")
+    parser = argparse.ArgumentParser(description="Build, validate, and train Model A+ (strictly the configured training years).")
     parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
     parser.add_argument("--cache", type=Path, default=DEFAULT_TRAIN_CACHE_PATH)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE_PATH)
@@ -36,16 +37,16 @@ def main() -> None:
     args = parser.parse_args()
 
     df_18_24 = build_or_load_train_dataset(args.raw_dir, args.cache, refresh=args.refresh)
-    print(f"Loaded Model A+ 2018-2024 dataset: {len(df_18_24)} rows across {df_18_24['session_key'].nunique()} races")
+    print(f"Loaded Model A+ {config.TRAIN_FIRST_YEAR}-{config.TRAIN_LAST_YEAR} dataset: {len(df_18_24)} rows across {df_18_24['session_key'].nunique()} races")
 
-    # 1. Expanding-window Temporal Walk-Forward CV (2021-2024)
-    run_walk_forward_cv(df_18_24, start_val_year=2021)
+    # 1. Expanding-window Temporal Walk-Forward CV
+    run_walk_forward_cv(df_18_24, start_val_year=config.WALK_FORWARD_START_YEAR)
 
-    # 2. Fit & save final Model A+ bundle trained strictly on 2018-2024
+    # 2. Fit & save final Model A+ bundle trained strictly on the configured training years
     final_models = fit_plus_models(df_18_24)
     save_plus_bundle(df_18_24, final_models, args.bundle)
     print(
-        f"\nSaved Model A+ bundle (2018-2024) to: {args.bundle} "
+        f"\nSaved Model A+ bundle ({config.TRAIN_FIRST_YEAR}-{config.TRAIN_LAST_YEAR}) to: {args.bundle} "
         f"(T_win={final_models[1]['temperature']:.3f}, a_pod={final_models[2]['slope']:.3f}, "
         f"b_pod={final_models[2]['intercept']:+.3f})"
     )

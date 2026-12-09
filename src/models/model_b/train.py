@@ -10,9 +10,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.models.model_b.evaluate import evaluate_out_of_sample, run_walk_forward_cv
 from src.models.model_b.features import (
-    DEFAULT_API_CACHE_DIR,
     DEFAULT_DATA_DIR,
     DEFAULT_PRIORS_DIR,
     DEFAULT_TRAIN_CACHE_PATH,
@@ -28,10 +28,9 @@ from src.models.model_b.model import (
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build, validate, train, and evaluate Model B (2018-2024 lap-by-lap).")
+    parser = argparse.ArgumentParser(description="Build, validate, train, and evaluate Model B (lap-by-lap, configured training years).")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--priors-dir", type=Path, default=DEFAULT_PRIORS_DIR)
-    parser.add_argument("--api-cache-dir", type=Path, default=DEFAULT_API_CACHE_DIR)
     parser.add_argument("--cache", type=Path, default=DEFAULT_TRAIN_CACHE_PATH)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE_PATH)
     parser.add_argument("--refresh", action="store_true", help="Rebuild cached Model B parquet dataset.")
@@ -47,7 +46,7 @@ def main() -> None:
         refresh=args.refresh,
     )
     print(
-        f"Loaded Model B 2018-2024 dataset: {len(df_18_24):,} driver-lap rows across "
+        f"Loaded Model B {config.TRAIN_FIRST_YEAR}-{config.TRAIN_LAST_YEAR} dataset: {len(df_18_24):,} driver-lap rows across "
         f"{df_18_24['session_key'].nunique()} races ({len(df_18_24.columns)} columns)"
     )
 
@@ -55,14 +54,14 @@ def main() -> None:
         final_bundle = load_model_b_bundle(args.bundle)
     else:
         if not args.skip_cv:
-            run_walk_forward_cv(df_18_24, start_val_year=2021)
+            run_walk_forward_cv(df_18_24, start_val_year=config.WALK_FORWARD_START_YEAR)
 
         final_bundle = fit_model_b(df_18_24)
         save_model_b_bundle(final_bundle, args.bundle)
         w_cfg = final_bundle["win_classifier"]
         p_cfg = final_bundle["podium_classifier"]
         print(
-            f"\nSaved Model B bundle (2018-2024) to: {args.bundle} "
+            f"\nSaved Model B bundle ({config.TRAIN_FIRST_YEAR}-{config.TRAIN_LAST_YEAR}) to: {args.bundle} "
             f"(T_win(0)={w_cfg['temperature']:.3f}, k_win={w_cfg['temperature_decay']:+.3f} | "
             f"a_pod={p_cfg['slope']:.3f}{p_cfg['slope_progress']:+.3f}*p, "
             f"b_pod={p_cfg['intercept']:+.3f}{p_cfg['intercept_progress']:+.3f}*p)"
@@ -73,7 +72,6 @@ def main() -> None:
             target_year=yr,
             data_dir=args.data_dir,
             priors_dir=args.priors_dir,
-            api_cache_dir=args.api_cache_dir,
             refresh=args.refresh,
         )
         evaluate_out_of_sample(df_18_24, df_test, final_bundle, target_year=yr)

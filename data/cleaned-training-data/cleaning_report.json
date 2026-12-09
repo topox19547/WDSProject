@@ -1,7 +1,17 @@
 {
-  "generated_utc": "2026-12-03T12:41:05.219447+00:00",
-  "raw_dir": "data/raw-training-data",
-  "out_dir": "data/cleaned-training-data",
+  "generated_utc": "2026-12-09T18:46:59.176548+00:00",
+  "raw_dir": "/home/topox/WDSProject/WDSProject/data/raw-training-data",
+  "extra_raw_dirs": [],
+  "out_dir": "/home/topox/WDSProject/WDSProject/data/cleaned-training-data",
+  "years": [
+    2018,
+    2019,
+    2020,
+    2021,
+    2022,
+    2023,
+    2024
+  ],
   "constructors": {
     "file": "constructors.json",
     "count": 10,

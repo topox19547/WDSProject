@@ -17,8 +17,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
+from src import config
 from src.models.model_b.features import (
-    DEFAULT_API_CACHE_DIR,
     DEFAULT_DATA_DIR,
     DEFAULT_PRIORS_DIR,
     DEFAULT_TRAIN_CACHE_PATH,
@@ -79,7 +79,7 @@ def _print_head2_row(label: str, m: dict[str, float]) -> None:
     )
 
 
-def run_walk_forward_cv(df_18_24: pd.DataFrame, start_val_year: int = 2021) -> pd.DataFrame:
+def run_walk_forward_cv(df_18_24: pd.DataFrame, start_val_year: int = config.WALK_FORWARD_START_YEAR) -> pd.DataFrame:
     """Run expanding-window Temporal Walk-Forward CV across seasons and report Head 1 & Head 2 metrics."""
     val_years = sorted(y for y in df_18_24["year"].unique() if y >= start_val_year)
     eval_frames: list[pd.DataFrame] = []
@@ -275,7 +275,7 @@ def evaluate_out_of_sample(
 
     # Optional pre-race Model A+ reference evaluated across the exact same active lap snapshots
     model_a_plus_metrics: dict[str, float] | None = None
-    plus_bundle_path = Path("models/model_a_plus_bundle.joblib")
+    plus_bundle_path = config.MODELS_DIR / "model_a_plus_bundle.joblib"
     if plus_bundle_path.exists():
         try:
             import joblib
@@ -346,10 +346,9 @@ def evaluate_out_of_sample(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate a saved Model B bundle on out-of-sample season(s).")
-    parser.add_argument("--years", type=int, nargs="+", default=[2025], help="Out-of-sample years to evaluate.")
+    parser.add_argument("--years", type=int, nargs="+", default=list(config.EVAL_YEARS), help="Out-of-sample years to evaluate.")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--priors-dir", type=Path, default=DEFAULT_PRIORS_DIR)
-    parser.add_argument("--api-cache-dir", type=Path, default=DEFAULT_API_CACHE_DIR)
     parser.add_argument("--train-cache", type=Path, default=DEFAULT_TRAIN_CACHE_PATH)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE_PATH)
     parser.add_argument("--refresh", action="store_true", help="Rebuild cached test dataset(s).")
@@ -368,7 +367,6 @@ def main() -> None:
             target_year=yr,
             data_dir=args.data_dir,
             priors_dir=args.priors_dir,
-            api_cache_dir=args.api_cache_dir,
             refresh=args.refresh,
             refresh_api=args.refresh_api,
         )
