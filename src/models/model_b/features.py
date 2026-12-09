@@ -895,15 +895,33 @@ def fetch_api_season_tables(
     return tables
 
 
-def _build_pre_race_from_api_tables(
-    data_dir: Path,
-    results_tbl: pd.DataFrame,
-    qual_tbl: pd.DataFrame,
-    target_year: int,
-) -> pd.DataFrame:
-    """Compute strictly lagged Model A+ pre-race features for target_year using 2018-2024 + cached API results."""
-    df_18_24 = load_2018_2024_raw(data_dir)
+def _impute_zero_circuit_keys(raw: pd.DataFrame, data_dir: Path) -> pd.Series:
+    """Impute circuit_key == '0' in API responses using known circuit -> circuit_key from cleaned sessions."""
+    ck = raw["circuit_key"].astype("string").str.strip().str.upper().fillna("UNKNOWN")
+    zero_mask = ck.isin(["0", "", "UNKNOWN", "NAN", "<NA>"])
+    if zero_mask.any() and "circuit" in raw.columns:
+        sess_path = data_dir / "sessions.parquet"
+        if sess_path.exists():
+            hist_s = pd.read_parquet(sess_path, columns=["circuit", "circuit_key"])
+            hist_s = hist_s.loc[pd.to_numeric(hist_s["circuit_key"], errors="coerce").fillna(0) > 0].copy()
+            lookup = (
+                hist_s.assign(_c=hist_s["circuit"].astype(str).str.strip().str.lower())
+                .drop_duplicates("_c")
+                .set_index("_c")["circuit_key"]
+                .astype(int)
+                .astype(str)
+            )
+            imputed = raw.loc[zero_mask, "circuit"].astype(str).str.strip().str.lower().map(lookup)
+            ck = ck.mask(zero_mask & imputed.notna(), imputed.astype("string"))
+    return ck
 
+
+def _format_api_results_for_pre_race(
+    results_tbl: pd.DataFrame,
+    qual_tbl: pd.DataFrame | None,
+    data_dir: Path = DEFAULT_DATA_DIR,
+) -> pd.DataFrame:
+    """Normalize cached API race + qualifying results into Model A+ raw schema."""
     raw = results_tbl.copy()
     raw["driver_number_key"] = _normalize_driver_number_key(raw["driver_number"])
     if qual_tbl is not None and not qual_tbl.empty:
@@ -928,14 +946,14 @@ def _build_pre_race_from_api_tables(
     grid_position = grid_num.where(grid_num > 0, np.nan).fillna(20).astype(int)
     final_position = fill_unranked_positions(raw)
 
-    df_target = pd.DataFrame(
+    return pd.DataFrame(
         {
             "session_key": raw["session_key"].astype("string"),
             "year": raw["year"].astype(int),
             "round": raw["round"].astype(int),
             "driver_id": _normalize_driver_name(driver_name),
             "constructor_id": _normalize_constructor(raw["team_name"]),
-            "circuit_key": raw["circuit_key"].astype("string").str.strip().str.upper().fillna("UNKNOWN"),
+            "circuit_key": _impute_zero_circuit_keys(raw, data_dir),
             "grid_position": grid_position,
             "q_best_ns": raw["q_best_ns"].astype(float),
             "final_position": final_position,
@@ -945,7 +963,24 @@ def _build_pre_race_from_api_tables(
         }
     )
 
-    combined = pd.concat([df_18_24, df_target], ignore_index=True)
+
+def _build_pre_race_from_api_tables(
+    data_dir: Path,
+    results_tbl: pd.DataFrame,
+    qual_tbl: pd.DataFrame,
+    target_year: int,
+    api_cache_dir: Path = DEFAULT_API_CACHE_DIR,
+) -> pd.DataFrame:
+    """Compute strictly lagged Model A+ pre-race features for target_year using 2018..(target_year-1) + target_year."""
+    frames: list[pd.DataFrame] = [load_2018_2024_raw(data_dir)]
+
+    # Chain intermediate seasons (e.g. 2025 when evaluating 2026) so rolling form features are never stale
+    for prev_yr in range(2025, target_year):
+        prev_tables = fetch_api_season_tables(prev_yr, api_cache_dir=api_cache_dir, refresh=False)
+        frames.append(_format_api_results_for_pre_race(prev_tables["results"], prev_tables["qualifying_results"], data_dir=data_dir))
+
+    frames.append(_format_api_results_for_pre_race(results_tbl, qual_tbl, data_dir=data_dir))
+    combined = pd.concat(frames, ignore_index=True)
     featured = engineer_pre_race_features(combined)
     return featured.loc[featured["year"] == target_year].reset_index(drop=True)
 
@@ -980,6 +1015,7 @@ def build_or_load_eval_year_dataset(
         results_tbl=tables["results"],
         qual_tbl=tables["qualifying_results"],
         target_year=target_year,
+        api_cache_dir=api_cache_dir,
     )
 
     df = _assemble_lap_by_lap_features(

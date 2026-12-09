@@ -406,13 +406,80 @@ def build_or_load_train_dataset(
 
 
 def build_eval_year_dataset(raw_dir: Path, target_year: int) -> pd.DataFrame:
-    """Fetch target_year in-memory and compute lagged pre-race features using 2018-2024 history."""
-    df_18_24 = load_2018_2024_raw(raw_dir)
+    """Fetch target_year (and intermediate years > 2024) and compute strictly lagged pre-race features."""
+    frames: list[pd.DataFrame] = [load_2018_2024_raw(raw_dir)]
     client = F1ArchiveClient()
-    df_target = fetch_api_year(client, target_year)
-    if df_target.empty:
-        raise ValueError(f"No completed race results found for {target_year}.")
 
-    combined = pd.concat([df_18_24, df_target], ignore_index=True)
+    for yr in range(2025, target_year + 1):
+        cache_dir = Path("data/api_cache") / str(yr)
+        res_path = cache_dir / "results.parquet"
+        qual_path = cache_dir / "qualifying_results.parquet"
+        if res_path.exists():
+            raw = pd.read_parquet(res_path)
+            raw["driver_number_key"] = pd.to_numeric(raw["driver_number"], errors="coerce").round().astype("Int64").astype("string")
+            if qual_path.exists():
+                q = pd.read_parquet(qual_path)
+                if not q.empty:
+                    q["driver_number_key"] = pd.to_numeric(q["driver_number"], errors="coerce").round().astype("Int64").astype("string")
+                    q["q_best_ns"] = _extract_best_qual_ns(q)
+                    q_lookup = q[["session_key", "driver_number_key", "q_best_ns"]].drop_duplicates(["session_key", "driver_number_key"])
+                    raw = raw.merge(q_lookup, on=["session_key", "driver_number_key"], how="left")
+                else:
+                    raw["q_best_ns"] = np.nan
+            else:
+                raw["q_best_ns"] = np.nan
+
+            driver_name = raw["full_name"] if "full_name" in raw.columns else pd.Series(pd.NA, index=raw.index)
+            if "abbreviation" in raw.columns:
+                driver_name = driver_name.fillna(raw["abbreviation"])
+            if "name_acronym" in raw.columns:
+                driver_name = driver_name.fillna(raw["name_acronym"])
+            if "driver_id" in raw.columns:
+                driver_name = driver_name.fillna(raw["driver_id"])
+
+            grid_col = "grid" if "grid" in raw.columns else "grid_position"
+            grid_num = pd.to_numeric(raw[grid_col], errors="coerce")
+            grid_position = grid_num.where(grid_num > 0, np.nan).fillna(20).astype(int)
+            final_position = fill_unranked_positions(raw)
+
+            ck = raw["circuit_key"].astype("string").str.strip().str.upper().fillna("UNKNOWN")
+            zero_mask = ck.isin(["0", "", "UNKNOWN", "NAN", "<NA>"])
+            if zero_mask.any() and "circuit" in raw.columns and (raw_dir / "sessions.parquet").exists():
+                hist_s = pd.read_parquet(raw_dir / "sessions.parquet", columns=["circuit", "circuit_key"])
+                hist_s = hist_s.loc[pd.to_numeric(hist_s["circuit_key"], errors="coerce").fillna(0) > 0]
+                lookup = (
+                    hist_s.assign(_c=hist_s["circuit"].astype(str).str.strip().str.lower())
+                    .drop_duplicates("_c")
+                    .set_index("_c")["circuit_key"]
+                    .astype(int)
+                    .astype(str)
+                )
+                imputed = raw.loc[zero_mask, "circuit"].astype(str).str.strip().str.lower().map(lookup)
+                ck = ck.mask(zero_mask & imputed.notna(), imputed.astype("string"))
+
+            df_yr = pd.DataFrame(
+                {
+                    "session_key": raw["session_key"].astype("string"),
+                    "year": raw["year"].astype(int),
+                    "round": raw["round"].astype(int),
+                    "driver_id": _normalize_driver_name(driver_name),
+                    "constructor_id": _normalize_constructor(raw["team_name"]),
+                    "circuit_key": ck,
+                    "grid_position": grid_position,
+                    "q_best_ns": raw["q_best_ns"].astype(float),
+                    "final_position": final_position,
+                    "is_winner": (final_position == 1).astype(int),
+                    "is_podium": (final_position <= 3).astype(int),
+                    "status": raw["status"].astype("string") if "status" in raw.columns else "",
+                }
+            )
+        else:
+            df_yr = fetch_api_year(client, yr)
+        if not df_yr.empty:
+            frames.append(df_yr)
+        elif yr == target_year:
+            raise ValueError(f"No completed race results found for {target_year}.")
+
+    combined = pd.concat(frames, ignore_index=True)
     featured = engineer_pre_race_features(combined)
     return featured.loc[featured["year"] == target_year].reset_index(drop=True)

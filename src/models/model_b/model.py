@@ -624,8 +624,9 @@ def save_model_b_bundle(bundle: dict[str, Any], bundle_path: Path = DEFAULT_BUND
     joblib.dump(bundle, bundle_path)
 
 
-def load_model_b_bundle(bundle_path: Path = DEFAULT_BUNDLE_PATH) -> dict[str, Any]:
+def load_model_b_bundle(bundle_path: Path | str = DEFAULT_BUNDLE_PATH) -> dict[str, Any]:
     """Load a serialized Model B bundle from disk."""
-    if not bundle_path.exists():
-        raise FileNotFoundError(f"Model B bundle not found at {bundle_path}.")
-    return joblib.load(bundle_path)
+    path = Path(bundle_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Model B bundle not found at {path}.")
+    return joblib.load(path)
