@@ -21,6 +21,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from src.models.common import (
     compute_group_sizes,
+    enforce_podium_win_coherence,
     mean_per_race_spearman,
     normalize_race_probabilities,
     rank_scores_to_positions,
@@ -145,9 +146,13 @@ def run_cross_validation(df: pd.DataFrame) -> dict[str, dict[str, float]]:
     grid_baseline_pos = df["grid_position"].to_numpy()
 
     oof_win_lgbm_norm = normalize_race_probabilities(groups, oof_win_lgbm, target_sum=1.0)
-    oof_pod_lgbm_norm = normalize_race_probabilities(groups, oof_pod_lgbm, target_sum=3.0)
+    oof_pod_lgbm_norm = enforce_podium_win_coherence(
+        groups, oof_win_lgbm_norm, normalize_race_probabilities(groups, oof_pod_lgbm, target_sum=3.0), target_sum=3.0
+    )
     oof_win_lr_norm = normalize_race_probabilities(groups, oof_win_logreg, target_sum=1.0)
-    oof_pod_lr_norm = normalize_race_probabilities(groups, oof_pod_logreg, target_sum=3.0)
+    oof_pod_lr_norm = enforce_podium_win_coherence(
+        groups, oof_win_lr_norm, normalize_race_probabilities(groups, oof_pod_logreg, target_sum=3.0), target_sum=3.0
+    )
 
     metrics = {
         "ranking": {

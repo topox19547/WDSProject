@@ -201,6 +201,90 @@ def normalize_race_probabilities(
     return out
 
 
+def enforce_podium_win_coherence_contiguous(
+    starts: np.ndarray,
+    sizes: np.ndarray,
+    p_win: np.ndarray,
+    p_pod: np.ndarray,
+    target_sum: float = 3.0,
+) -> np.ndarray:
+    """Fast vectorized P(Podium) >= P(Win) projection over already-contiguous groups.
+
+    Guarantees for every row i in group g of size N:
+      1) p_win[i] <= p_out[i] <= 1.0
+      2) sum_{i in g} p_out[i] == min(target_sum, N)
+    by scaling only the non-winning excess e_i = p_out[i] - p_win[i] in [0, 1 - p_win[i]].
+    """
+    low = np.clip(np.asarray(p_win, dtype=float), 0.0, 1.0)
+    raw = np.clip(np.asarray(p_pod, dtype=float), 0.0, 1.0)
+    cap = np.maximum(1.0 - low, 0.0)
+
+    # Excess probability above p_win (strictly non-negative, bounded above by 1 - p_win)
+    exc = np.maximum(raw - low, 1e-7 * cap)
+    exc = np.minimum(exc, cap)
+
+    goals = np.minimum(float(target_sum), sizes.astype(float))
+    low_sums = np.add.reduceat(low, starts)
+    exc_goals = np.maximum(goals - low_sums, 0.0)
+
+    fixed = cap <= 1e-12
+    exc = np.where(fixed, cap, exc)
+
+    for _ in range(6):
+        fixed_exc_sum = np.add.reduceat(np.where(fixed, exc, 0.0), starts)
+        rem_goal = np.maximum(exc_goals - fixed_exc_sum, 0.0)
+        free_exc = np.where(fixed, 0.0, exc)
+        free_sum = np.add.reduceat(free_exc, starts)
+
+        # Fallback to proportional headroom if all free excess collapsed to zero
+        free_cap = np.where(fixed, 0.0, cap)
+        free_cap_sum = np.add.reduceat(free_cap, starts)
+        use_cap = free_sum <= 1e-12
+        base_vals = np.where(np.repeat(use_cap, sizes), free_cap, free_exc)
+        denom = np.where(use_cap, free_cap_sum, free_sum)
+        scale = np.where(denom > 1e-12, rem_goal / np.maximum(denom, 1e-12), 0.0)
+        scale_rep = np.repeat(scale, sizes)
+
+        exc = np.where(fixed, exc, base_vals * scale_rep)
+        over = (~fixed) & (exc > cap)
+        if not over.any():
+            break
+        exc[over] = cap[over]
+        fixed[over] = True
+
+    return np.clip(low + np.minimum(exc, cap), low, 1.0)
+
+
+def enforce_podium_win_coherence(
+    group_keys: pd.Series,
+    p_win: np.ndarray,
+    p_pod: np.ndarray,
+    target_sum: float = 3.0,
+) -> np.ndarray:
+    """Enforce P(Podium) >= P(Win) and per-group sum == min(target_sum, N) for arbitrary row order."""
+    keys = group_keys.to_numpy()
+    if len(keys) == 0:
+        return np.asarray(p_pod, dtype=float)
+    order = np.argsort(keys, kind="mergesort")
+    k_ord = keys[order]
+    changes = np.empty(len(k_ord), dtype=bool)
+    changes[0] = True
+    changes[1:] = k_ord[1:] != k_ord[:-1]
+    starts = np.flatnonzero(changes)
+    sizes = np.diff(np.append(starts, len(k_ord)))
+
+    p_out_ord = enforce_podium_win_coherence_contiguous(
+        starts,
+        sizes,
+        np.asarray(p_win, dtype=float)[order],
+        np.asarray(p_pod, dtype=float)[order],
+        target_sum=target_sum,
+    )
+    out = np.empty_like(p_out_ord)
+    out[order] = p_out_ord
+    return out
+
+
 def mean_per_race_spearman(
     session_keys: pd.Series,
     y_true: np.ndarray,

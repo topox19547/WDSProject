@@ -19,6 +19,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 from src.data.f1archive import F1ArchiveClient
 from src.models.common import (
     align_categories,
+    enforce_podium_win_coherence,
     fill_unranked_positions,
     mean_per_race_spearman,
     normalize_race_probabilities,
@@ -143,9 +144,14 @@ def evaluate_on_year(
         bundle["win_classifier"].predict_proba(X_test)[:, 1],
         target_sum=1.0,
     )
-    pod_prob_lgbm = normalize_race_probabilities(
+    pod_prob_lgbm = enforce_podium_win_coherence(
         groups_test,
-        bundle["podium_classifier"].predict_proba(X_test)[:, 1],
+        win_prob_lgbm,
+        normalize_race_probabilities(
+            groups_test,
+            bundle["podium_classifier"].predict_proba(X_test)[:, 1],
+            target_sum=3.0,
+        ),
         target_sum=3.0,
     )
 
@@ -157,8 +163,13 @@ def evaluate_on_year(
     win_prob_lr = normalize_race_probabilities(
         groups_test, win_lr.predict_proba(X_test[["grid_position"]])[:, 1], target_sum=1.0
     )
-    pod_prob_lr = normalize_race_probabilities(
-        groups_test, pod_lr.predict_proba(X_test[["grid_position"]])[:, 1], target_sum=3.0
+    pod_prob_lr = enforce_podium_win_coherence(
+        groups_test,
+        win_prob_lr,
+        normalize_race_probabilities(
+            groups_test, pod_lr.predict_proba(X_test[["grid_position"]])[:, 1], target_sum=3.0
+        ),
+        target_sum=3.0,
     )
 
     # Top-1 winner & Top-3 podium hit rates

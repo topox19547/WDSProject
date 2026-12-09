@@ -22,6 +22,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from src.models.common import (
     compute_group_sizes,
+    enforce_podium_win_coherence,
     normalize_race_probabilities,
     rank_scores_to_positions,
 )
@@ -247,6 +248,7 @@ def predict_plus(
     p_pod = normalize_race_probabilities(
         groups, (1.0 - blend_alpha) * p_pod_lgbm + blend_alpha * p_pod_lr, target_sum=3.0
     )
+    p_pod = enforce_podium_win_coherence(groups, p_win, p_pod, target_sum=3.0)
 
     return pred_pos, p_win, p_pod
 

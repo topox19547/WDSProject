@@ -303,8 +303,15 @@ class F1ArchiveClient:
         self, year: int, event: str, session: str = "race"
     ) -> pd.DataFrame:
         """Fetch pit stop entries for the session."""
-        data = self._get(f"/sessions/{year}/{event}/{session}/pit")
-        return _safe_df(data, preferred_key="pit")
+        data = self._get(f"/sessions/{year}/{event}/{session}/pit-stops")
+        return _safe_df(data, preferred_key="pit_stops")
+
+    def get_stints(
+        self, year: int, event: str, session: str = "race"
+    ) -> pd.DataFrame:
+        """Fetch tyre stint summaries for the session."""
+        data = self._get(f"/sessions/{year}/{event}/{session}/stints")
+        return _safe_df(data, preferred_key="stints")
 
     def get_track(
         self, year: int, event: str, session: str = "race"
