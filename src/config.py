@@ -70,6 +70,7 @@ CLEANED_DIR: Path = _path("cleaned")
 PRIORS_DIR: Path = _path("priors")
 DATASETS_DIR: Path = _path("datasets")
 MODELS_DIR: Path = _path("models")
+MODEL_C_CACHE_DIR: Path = MODELS_DIR / "model_c_cache"
 
 
 def is_train_year(year: int) -> bool:
@@ -82,6 +83,18 @@ def years_up_to(year: int) -> tuple[int, ...]:
 
 
 def api_raw_year_dirs(years: tuple[int, ...] | list[int] | None = None) -> list[Path]:
-    """Converted API season directories that exist on disk (sorted by year)."""
-    wanted = API_YEARS if years is None else tuple(years)
-    return [RAW_API_DIR / str(y) for y in sorted(wanted) if (RAW_API_DIR / str(y) / "sessions.parquet").is_file()]
+    """Converted API season directories that exist on disk (sorted by year).
+
+    When ``years`` is None, discovers every numeric year subdirectory under ``RAW_API_DIR``
+    so future seasons (2027+) are automatically picked up without editing ``default.toml``.
+    """
+    if years is not None:
+        return [RAW_API_DIR / str(y) for y in sorted(set(int(y) for y in years)) if (RAW_API_DIR / str(y) / "sessions.parquet").is_file()]
+    if not RAW_API_DIR.is_dir():
+        return []
+    found: list[tuple[int, Path]] = []
+    for child in RAW_API_DIR.iterdir():
+        if child.is_dir() and child.name.isdigit() and (child / "sessions.parquet").is_file():
+            found.append((int(child.name), child))
+    found.sort(key=lambda pair: pair[0])
+    return [path for _, path in found]

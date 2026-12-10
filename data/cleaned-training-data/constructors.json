@@ -8,6 +8,9 @@
     "Racing Point",
     "Aston Martin"
   ],
+  "cadillac": [
+    "Cadillac"
+  ],
   "ferrari": [
     "Ferrari"
   ],
@@ -23,7 +26,8 @@
   "rb": [
     "Toro Rosso",
     "AlphaTauri",
-    "RB"
+    "RB",
+    "Racing Bulls"
   ],
   "red_bull": [
     "Red Bull Racing"
@@ -32,7 +36,8 @@
     "Sauber",
     "Alfa Romeo Racing",
     "Alfa Romeo",
-    "Kick Sauber"
+    "Kick Sauber",
+    "Audi"
   ],
   "williams": [
     "Williams"

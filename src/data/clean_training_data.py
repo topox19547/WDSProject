@@ -450,11 +450,20 @@ def clean_laps(
     stints_for_join = (
         stints_clean[["session_key", "driver_number", "ts_ns", "compound"]]
         .rename(columns={"compound": "_clean_compound"})
-        .sort_values("ts_ns", kind="mergesort")
+        .dropna(subset=["ts_ns"])
+        .copy()
     )
-    laps_for_join = df[["_row_id", "session_key", "driver_number", "lap_end_ns"]].sort_values(
-        "lap_end_ns", kind="mergesort"
-    )
+    stints_for_join["session_key"] = stints_for_join["session_key"].astype("string")
+    stints_for_join["driver_number"] = stints_for_join["driver_number"].astype("string")
+    stints_for_join["ts_ns"] = pd.to_numeric(stints_for_join["ts_ns"], errors="coerce").astype("int64")
+    stints_for_join = stints_for_join.sort_values("ts_ns", kind="mergesort")
+
+    laps_for_join = df.loc[df["lap_end_ns"].notna(), ["_row_id", "session_key", "driver_number", "lap_end_ns"]].copy()
+    laps_for_join["session_key"] = laps_for_join["session_key"].astype("string")
+    laps_for_join["driver_number"] = laps_for_join["driver_number"].astype("string")
+    laps_for_join["lap_end_ns"] = pd.to_numeric(laps_for_join["lap_end_ns"], errors="coerce").astype("int64")
+    laps_for_join = laps_for_join.sort_values("lap_end_ns", kind="mergesort")
+
     joined = pd.merge_asof(
         laps_for_join,
         stints_for_join,
@@ -464,7 +473,7 @@ def clean_laps(
         direction="backward",
     ).set_index("_row_id")
 
-    new_compound = joined.loc[df["_row_id"], "_clean_compound"].reset_index(drop=True).astype("string")
+    new_compound = joined["_clean_compound"].reindex(df["_row_id"]).reset_index(drop=True).astype("string")
 
     # Backfill opening laps that occurred before the driver's first stint record arrived
     first_stint_compound = (

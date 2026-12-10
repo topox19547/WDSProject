@@ -102,15 +102,109 @@ _STINT_TS_OFFSET_NS = 1
 
 # --------------------------------------------------------------------------- download
 
+def _synthesize_unclassified_results(
+    race_laps: pd.DataFrame,
+    q_res: pd.DataFrame | None,
+    session_key: str,
+    year: int,
+    rnd: int,
+    circuit: str,
+    circuit_key: str,
+) -> pd.DataFrame:
+    """Build minimal placeholder results rows when laps exist on F1Archive before official results are posted."""
+    laps = race_laps.copy()
+    laps["_drv_num"] = _driver_number_str(_first_col(laps, ("driver_number", "number", "driver")))
+    laps = laps.loc[laps["_drv_num"].notna()].copy()
+    if laps.empty:
+        return pd.DataFrame()
+
+    abbr_col = next((c for c in ("abbreviation", "name_acronym", "code") if c in laps.columns), None)
+    lap_col = next((c for c in ("lap", "lap_number") if c in laps.columns), None)
+
+    summary = (
+        laps.groupby("_drv_num", as_index=False, sort=False)
+        .agg(
+            abbreviation=(abbr_col, "first") if abbr_col else ("_drv_num", "first"),
+            laps=(lap_col, "max") if lap_col else ("_drv_num", "size"),
+        )
+        .rename(columns={"_drv_num": "driver_number"})
+    )
+
+    if q_res is not None and not q_res.empty:
+        q = q_res.copy()
+        q["driver_number"] = _driver_number_str(_first_col(q, ("driver_number", "number", "driver")))
+        q["grid_position"] = pd.to_numeric(_first_col(q, ("position", "grid_position", "grid")), errors="coerce")
+        q["full_name"] = _first_col(q, ("full_name", "driver_name", "name"))
+        q["team_name"] = _first_col(q, ("team_name", "constructor_name", "team"))
+        q["driver_id"] = _first_col(q, ("driver_id",))
+        q = q.drop_duplicates("driver_number")
+        summary = summary.merge(
+            q[["driver_number", "grid_position", "full_name", "team_name", "driver_id"]],
+            on="driver_number",
+            how="left",
+        )
+    else:
+        summary["grid_position"] = pd.NA
+        summary["full_name"] = pd.NA
+        summary["team_name"] = "UNKNOWN"
+        summary["driver_id"] = pd.NA
+
+    summary["full_name"] = summary["full_name"].fillna(summary["abbreviation"])
+    summary["team_name"] = summary["team_name"].fillna("UNKNOWN")
+    summary["session_key"] = session_key
+    summary["year"] = year
+    summary["round"] = rnd
+    summary["circuit"] = circuit
+    summary["circuit_key"] = circuit_key
+    summary["position"] = pd.NA
+    summary["position_text"] = pd.NA
+    summary["status"] = "UNCLASSIFIED"
+    summary["points"] = 0.0
+    return summary
+
+
+def _cached_complete_session_keys(existing: dict[str, pd.DataFrame]) -> set[str]:
+    """Return session_keys already cached with finalized (non-UNCLASSIFIED) race results."""
+    sessions = existing.get("sessions")
+    results = existing.get("results")
+    if sessions is None or sessions.empty or "session_key" not in sessions.columns:
+        return set()
+    all_keys = set(sessions["session_key"].dropna().astype(str))
+    if results is None or results.empty or "session_key" not in results.columns:
+        return set()
+    res = results.copy()
+    status_str = res["status"].fillna("").astype(str).str.upper() if "status" in res.columns else pd.Series("", index=res.index)
+    pos_num = pd.to_numeric(res["position"], errors="coerce") if "position" in res.columns else pd.Series(np.nan, index=res.index)
+    incomplete = set(
+        res.loc[(status_str == "UNCLASSIFIED") | pos_num.isna(), "session_key"].dropna().astype(str)
+    )
+    # A race where *every* driver has NaN position (or status == UNCLASSIFIED) should be re-fetched when syncing
+    has_any_ranked = set(res.loc[pos_num.notna() & (status_str != "UNCLASSIFIED"), "session_key"].dropna().astype(str))
+    return all_keys & (has_any_ranked - (incomplete - has_any_ranked))
+
+
 def fetch_api_season_tables(
     year: int,
     api_cache_dir: Path = config.API_CACHE_DIR,
     refresh: bool = False,
+    incremental: bool = False,
+    allow_unclassified: bool = False,
 ) -> dict[str, pd.DataFrame]:
-    """Fetch (or load cached) lap-by-lap race tables for one season from the F1Archive API."""
+    """Fetch (or load cached) lap-by-lap race tables for one season from the F1Archive API.
+
+    When ``incremental=True`` and a local cache exists, only rounds that are missing or previously
+    unclassified are fetched from the API and merged into the cached tables.
+    """
     year_dir = Path(api_cache_dir) / str(year)
-    if not refresh and all((year_dir / f"{t}.parquet").exists() for t in API_CACHE_TABLES):
+    cache_exists = all((year_dir / f"{t}.parquet").exists() for t in API_CACHE_TABLES)
+    if cache_exists and not refresh and not incremental:
         return {t: pd.read_parquet(year_dir / f"{t}.parquet") for t in API_CACHE_TABLES}
+
+    existing: dict[str, pd.DataFrame] = {}
+    skip_keys: set[str] = set()
+    if cache_exists and incremental and not refresh:
+        existing = {t: pd.read_parquet(year_dir / f"{t}.parquet") for t in API_CACHE_TABLES}
+        skip_keys = _cached_complete_session_keys(existing)
 
     client = F1ArchiveClient()
     season = client.get_season(year)
@@ -120,22 +214,22 @@ def fetch_api_season_tables(
     frames: dict[str, list[pd.DataFrame]] = {
         k: [] for k in ("results", "qualifying_results", "laps", "stints", "pit_stops", "weather", "race_control")
     }
+    fetched_keys: set[str] = set()
 
-    print(f"Fetching {year} season telemetry from F1Archive API ({len(gp_events)} events)...")
+    mode_label = "incremental sync" if skip_keys else "full fetch"
+    print(f"Fetching {year} season telemetry from F1Archive API ({len(gp_events)} events, {mode_label})...")
     for event in gp_events:
         slug = event["slug"]
         rnd = int(event.get("round", 0))
+        session_key = f"{year}-{slug}-race"
+        if session_key in skip_keys:
+            continue
+
         sessions_list = event.get("sessions", [])
         session_slugs = {(s.get("slug") or s.get("session_slug") or s.get("name", "")).lower() for s in sessions_list}
         if "race" not in session_slugs:
             continue
 
-        try:
-            race_res = client.get_session_results(year, slug, "race")
-        except Exception:
-            continue
-        if race_res.empty:
-            continue
         try:
             race_laps = client.get_session_laps(year, slug, "race", convert_durations=False)
         except Exception:
@@ -143,17 +237,47 @@ def fetch_api_season_tables(
         if race_laps.empty:
             continue
 
-        session_key = f"{year}-{slug}-race"
+        q_res: pd.DataFrame | None = None
+        if "qualifying" in session_slugs:
+            try:
+                q_tmp = client.get_session_results(year, slug, "qualifying")
+                if not q_tmp.empty:
+                    q_res = q_tmp.copy()
+            except Exception:
+                q_res = None
+
+        try:
+            race_res = client.get_session_results(year, slug, "race")
+        except Exception:
+            race_res = pd.DataFrame()
+
         circuit = str(event.get("circuit", "UNKNOWN")).strip()
         circuit_key = str(event.get("circuit_key", event.get("circuit", "UNKNOWN"))).strip().upper()
 
-        race_res = race_res.copy()
-        race_res["session_key"] = session_key
-        race_res["year"] = year
-        race_res["round"] = rnd
-        race_res["circuit"] = circuit
-        race_res["circuit_key"] = circuit_key
+        if race_res.empty:
+            if not allow_unclassified:
+                continue
+            race_res = _synthesize_unclassified_results(
+                race_laps=race_laps,
+                q_res=q_res,
+                session_key=session_key,
+                year=year,
+                rnd=rnd,
+                circuit=circuit,
+                circuit_key=circuit_key,
+            )
+            if race_res.empty:
+                continue
+        else:
+            race_res = race_res.copy()
+            race_res["session_key"] = session_key
+            race_res["year"] = year
+            race_res["round"] = rnd
+            race_res["circuit"] = circuit
+            race_res["circuit_key"] = circuit_key
+
         frames["results"].append(race_res)
+        fetched_keys.add(session_key)
 
         total_laps = pd.to_numeric(race_res.get("laps"), errors="coerce").max()
         if pd.isna(total_laps):
@@ -170,17 +294,12 @@ def fetch_api_season_tables(
             }
         )
 
-        if "qualifying" in session_slugs:
-            try:
-                q_res = client.get_session_results(year, slug, "qualifying")
-                if not q_res.empty:
-                    q_res = q_res.copy()
-                    q_res["session_key"] = session_key
-                    q_res["year"] = year
-                    q_res["round"] = rnd
-                    frames["qualifying_results"].append(q_res)
-            except Exception:
-                pass
+        if q_res is not None and not q_res.empty:
+            q_res = q_res.copy()
+            q_res["session_key"] = session_key
+            q_res["year"] = year
+            q_res["round"] = rnd
+            frames["qualifying_results"].append(q_res)
 
         race_laps = race_laps.copy()
         race_laps["session_key"] = session_key
@@ -204,12 +323,15 @@ def fetch_api_season_tables(
         print(f"  [R{rnd:02d}] {session_key}: {len(race_laps)} laps")
 
     if not sessions_rows:
+        if existing:
+            print(f"  {year} cache already up to date ({len(skip_keys)} races).")
+            return existing
         raise ValueError(f"No completed races with lap data found for {year}.")
 
     def _cat(name: str, empty_cols: list[str]) -> pd.DataFrame:
         return pd.concat(frames[name], ignore_index=True) if frames[name] else pd.DataFrame(columns=empty_cols)
 
-    tables = {
+    new_tables = {
         "sessions": pd.DataFrame(sessions_rows),
         "results": pd.concat(frames["results"], ignore_index=True),
         "qualifying_results": _cat("qualifying_results", ["session_key", "driver_number"]),
@@ -220,6 +342,22 @@ def fetch_api_season_tables(
         "race_control": _cat("race_control", ["session_key"]),
     }
 
+    if existing:
+        tables: dict[str, pd.DataFrame] = {}
+        for name in API_CACHE_TABLES:
+            prev = existing[name]
+            curr = new_tables[name]
+            if not prev.empty and "session_key" in prev.columns:
+                prev = prev.loc[~prev["session_key"].astype(str).isin(fetched_keys)]
+            if prev.empty:
+                tables[name] = curr
+            elif curr.empty:
+                tables[name] = prev.reset_index(drop=True)
+            else:
+                tables[name] = pd.concat([prev, curr], ignore_index=True)
+    else:
+        tables = new_tables
+
     year_dir.mkdir(parents=True, exist_ok=True)
     for name, df_tbl in tables.items():
         out_tbl = df_tbl.copy()
@@ -228,7 +366,7 @@ def fetch_api_season_tables(
                 out_tbl[col] = out_tbl[col].astype("string")
         out_tbl.to_parquet(year_dir / f"{name}.parquet", index=False)
 
-    print(f"Cached {year} API tables ({len(sessions_rows)} races) to: {year_dir}")
+    print(f"Cached {year} API tables ({len(tables['sessions'])} races, +{len(sessions_rows)} new) to: {year_dir}")
     return tables
 
 
@@ -363,8 +501,29 @@ def _convert_laps(laps: pd.DataFrame) -> pd.DataFrame:
     df["lap"] = pd.to_numeric(_first_col(df, ("lap", "lap_number")), errors="coerce")
     df = df.loc[df["lap"].notna()].copy()
     df["lap"] = df["lap"].astype("int64")
+    if "lap_start_ns" not in df.columns and "start_ns" in df.columns:
+        df["lap_start_ns"] = df["start_ns"]
+    if "lap_end_ns" not in df.columns and "end_ns" in df.columns:
+        df["lap_end_ns"] = df["end_ns"]
     if "abbreviation" not in df.columns:
         df["abbreviation"] = _first_col(df, ("name_acronym", "code"))
+    for num_col in (
+        "lap_time_ns",
+        "s1_ns",
+        "s2_ns",
+        "s3_ns",
+        "lap_start_ns",
+        "lap_end_ns",
+        "pit_in_ns",
+        "pit_out_ns",
+        "position",
+        "speed_i1",
+        "speed_i2",
+        "speed_fl",
+        "speed_st",
+    ):
+        if num_col in df.columns:
+            df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
     # API-only helper columns (tyre_age, is_pit_*, number, lap_number ...) are dropped on purpose:
     # tyre state is rebuilt from the stints event stream exactly like the training seasons.
     return _select(df, "laps")
@@ -579,9 +738,17 @@ def ingest_year(
     raw_api_dir: Path = config.RAW_API_DIR,
     ref_dir: Path = config.RAW_DIR,
     refresh: bool = False,
+    incremental: bool = False,
+    allow_unclassified: bool = False,
 ) -> Path:
     """Download/load one API season, convert it to the raw schema and write it to ``raw_api_dir/year``."""
-    tables = fetch_api_season_tables(year, api_cache_dir=api_cache_dir, refresh=refresh)
+    tables = fetch_api_season_tables(
+        year,
+        api_cache_dir=api_cache_dir,
+        refresh=refresh,
+        incremental=incremental,
+        allow_unclassified=allow_unclassified,
+    )
     raw = api_tables_to_raw(tables)
     raw = {name: conform_to_reference(df, ref_dir, name) for name, df in raw.items()}
     for issue in validate_raw_tables(raw, ref_dir):
@@ -598,6 +765,52 @@ def ingest_year(
     return out_dir
 
 
+def sync_up_to(
+    target_year: int,
+    api_cache_dir: Path = config.API_CACHE_DIR,
+    raw_api_dir: Path = config.RAW_API_DIR,
+    ref_dir: Path = config.RAW_DIR,
+    cleaned_dir: Path = config.CLEANED_DIR,
+    refresh: bool = False,
+    allow_unclassified: bool = True,
+) -> list[int]:
+    """Ensure all F1Archive seasons through ``target_year`` are ingested and cleaned.
+
+    Any season after the static export (``> config.TRAIN_LAST_YEAR``) is synced incrementally
+    so already-archived rounds are reused while newly available rounds are fetched and merged.
+    Returns the list of API years that were ingested/updated.
+    """
+    from src.data import clean_training_data as ctd
+
+    target_year = int(target_year)
+    updated_years: list[int] = []
+    if target_year > config.TRAIN_LAST_YEAR:
+        for yr in range(config.TRAIN_LAST_YEAR + 1, target_year + 1):
+            year_raw_dir = Path(raw_api_dir) / str(yr)
+            # Past API seasons already converted on disk only need re-syncing if refresh=True;
+            # the requested target_year is always checked incrementally for newly completed rounds.
+            already_ingested = (year_raw_dir / "sessions.parquet").is_file()
+            if yr < target_year and already_ingested and not refresh:
+                continue
+            ingest_year(
+                yr,
+                api_cache_dir=api_cache_dir,
+                raw_api_dir=raw_api_dir,
+                ref_dir=ref_dir,
+                refresh=refresh,
+                incremental=not refresh,
+                allow_unclassified=allow_unclassified,
+            )
+            updated_years.append(yr)
+
+    ctd.ensure_cleaned_data(cleaned_dir, raw_dir=ref_dir)
+    present_years = ctd.cleaned_years(cleaned_dir)
+    if updated_years or target_year not in present_years:
+        extra = config.api_raw_year_dirs()
+        ctd.run_pipeline(ref_dir, cleaned_dir, extra_raw_dirs=extra)
+    return updated_years
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Convert F1Archive API seasons to the raw export schema.")
     parser.add_argument("--years", type=int, nargs="*", default=list(config.API_YEARS))
@@ -605,9 +818,27 @@ def main() -> None:
     parser.add_argument("--raw-api-dir", type=Path, default=config.RAW_API_DIR)
     parser.add_argument("--ref-dir", type=Path, default=config.RAW_DIR)
     parser.add_argument("--refresh", action="store_true", help="Re-download the season from the API.")
+    parser.add_argument(
+        "--incremental",
+        action="store_true",
+        help="Only download newly available or previously unclassified rounds for each season.",
+    )
+    parser.add_argument(
+        "--allow-unclassified",
+        action="store_true",
+        help="Include races that have lap timing on F1Archive even if final results are not yet posted.",
+    )
     args = parser.parse_args()
     for year in args.years:
-        ingest_year(year, args.api_cache_dir, args.raw_api_dir, args.ref_dir, refresh=args.refresh)
+        ingest_year(
+            year,
+            args.api_cache_dir,
+            args.raw_api_dir,
+            args.ref_dir,
+            refresh=args.refresh,
+            incremental=args.incremental,
+            allow_unclassified=args.allow_unclassified,
+        )
     print("Next: python -m src.data.clean_training_data")
 
 
