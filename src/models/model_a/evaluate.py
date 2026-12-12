@@ -17,12 +17,17 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from src import config
+from src.data.clean_training_data import DEFAULT_OUT_DIR, ensure_cleaned_data
 from src.data.f1archive import F1ArchiveClient
+from src.data.vocab import normalize_driver_name
 from src.models.common import (
     align_categories,
     enforce_podium_win_coherence,
     fill_unranked_positions,
+    filter_sunday_races,
+    load_parquet_table,
     mean_per_race_spearman,
+    merge_p1_with_ranker,
     normalize_race_probabilities,
     rank_scores_to_positions,
     standardize_constructor_id,
@@ -33,10 +38,108 @@ DEFAULT_TEST_2025_PATH = config.DATASETS_DIR / "model_a_test_2025.parquet"
 DEFAULT_BUNDLE_PATH = config.MODELS_DIR / "model_a_bundle.joblib"
 
 
+def _cleaned_tables_mtime(cleaned_dir: Path) -> float:
+    """Return latest mtime among cleaned race tables, or 0.0 if missing."""
+    mtimes = [
+        (cleaned_dir / f"{tbl}.parquet").stat().st_mtime
+        for tbl in ("sessions", "results", "drivers")
+        if (cleaned_dir / f"{tbl}.parquet").is_file()
+    ]
+    return max(mtimes) if mtimes else 0.0
+
+
+def _build_season_from_cleaned(year: int, cleaned_dir: Path = DEFAULT_OUT_DIR) -> pd.DataFrame | None:
+    """Build Model A season dataset from cleaned-training-data when ``year`` is available."""
+    ensure_cleaned_data(cleaned_dir)
+    if not (cleaned_dir / "sessions.parquet").is_file():
+        return None
+
+    sessions = load_parquet_table(cleaned_dir, "sessions")
+    races = filter_sunday_races(sessions, [year])
+    if races.empty:
+        return None
+
+    results = load_parquet_table(cleaned_dir, "results")
+    drivers = load_parquet_table(cleaned_dir, "drivers")
+    race_keys = set(races["session_key"])
+
+    race_res = results.loc[results["session_key"].isin(race_keys)].copy()
+    if race_res.empty:
+        return None
+    race_drv = drivers.loc[drivers["session_key"].isin(race_keys)].copy()
+
+    race_res["driver_number_key"] = race_res["driver_number"].astype("string").str.strip()
+    race_drv["driver_number_key"] = race_drv["driver_number"].astype("string").str.strip()
+    race_drv = race_drv.drop_duplicates(["session_key", "driver_number_key"])
+
+    drv_cols = ["session_key", "driver_number_key"] + [
+        c for c in ("full_name", "name_acronym", "abbreviation", "team_name", "constructor_id") if c in race_drv.columns
+    ]
+    merged = race_res.merge(
+        race_drv[drv_cols],
+        on=["session_key", "driver_number_key"],
+        how="left",
+        suffixes=("", "_drv"),
+    )
+    meta_cols = [c for c in ("session_key", "year", "round", "circuit_key") if c in races.columns]
+    merged = merged.merge(races[meta_cols].drop_duplicates("session_key"), on="session_key", how="left")
+
+    driver_name = merged["full_name"] if "full_name" in merged.columns else pd.Series(pd.NA, index=merged.index)
+    for col in ("abbreviation", "name_acronym", "driver_id"):
+        if col in merged.columns:
+            driver_name = driver_name.fillna(merged[col])
+    driver_id = normalize_driver_name(driver_name)
+
+    if "constructor_id" in merged.columns:
+        con_src = merged["constructor_id"].fillna(merged.get("constructor_id_drv", pd.Series(pd.NA, index=merged.index)))
+        if "team_name" in merged.columns:
+            con_src = con_src.fillna(merged["team_name"])
+    else:
+        con_src = merged["team_name"]
+    constructor_id = standardize_constructor_id(con_src)
+
+    circuit_key = merged["circuit_key"].astype("string").str.strip().str.upper().fillna("UNKNOWN")
+    grid_col = "grid_position" if "grid_position" in merged.columns else "grid"
+    grid_num = pd.to_numeric(merged[grid_col], errors="coerce")
+    grid_position = grid_num.where(grid_num > 0, np.nan).fillna(20).astype(int)
+    final_position = fill_unranked_positions(merged)
+
+    df_year = pd.DataFrame(
+        {
+            "session_key": merged["session_key"].astype("string"),
+            "year": merged["year"].astype(int),
+            "round": merged["round"].astype(int) if "round" in merged.columns else 0,
+            "driver_number": merged["driver_number_key"],
+            "grid_position": grid_position,
+            "driver_id": driver_id,
+            "constructor_id": constructor_id,
+            "circuit_key": circuit_key,
+            "final_position": final_position,
+            "is_winner": (final_position == 1).astype(int),
+            "is_podium": (final_position <= 3).astype(int),
+            "status": merged["status"].astype("string") if "status" in merged.columns else "",
+        }
+    )
+    return df_year.sort_values(["round", "session_key", "final_position"]).reset_index(drop=True)
+
+
 def fetch_season_dataset(year: int, cache_path: Path, refresh: bool = False) -> pd.DataFrame:
-    """Fetch Sunday GP race results for a given year from F1Archive (or load cached parquet)."""
+    """Load Sunday GP race results for ``year`` from synced cleaned data (or F1Archive fallback).
+
+    Automatically refreshes ``cache_path`` whenever ``cleaned-training-data`` is newer than the cache.
+    """
+    ensure_cleaned_data(DEFAULT_OUT_DIR)
+    cleaned_mtime = _cleaned_tables_mtime(DEFAULT_OUT_DIR)
+
     if cache_path.exists() and not refresh:
-        return pd.read_parquet(cache_path)
+        if cleaned_mtime == 0.0 or cache_path.stat().st_mtime >= cleaned_mtime:
+            return pd.read_parquet(cache_path)
+
+    df_cleaned = _build_season_from_cleaned(year, DEFAULT_OUT_DIR)
+    if df_cleaned is not None and not df_cleaned.empty:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        df_cleaned.to_parquet(cache_path, index=False)
+        return df_cleaned
 
     client = F1ArchiveClient()
     season = client.get_season(year)
@@ -135,15 +238,19 @@ def evaluate_on_year(
         for col in bundle["categorical_dtypes"]
     }
 
-    # Model A predictions
+    # Model A predictions (P1 from calibrated P(Win), P2..N from ranker)
     ranker_scores = bundle["ranker"].predict(X_test)
-    pred_pos_lgbm = rank_scores_to_positions(groups_test, ranker_scores)
     pred_pos_grid = df_test["grid_position"].to_numpy()
 
     win_prob_lgbm = normalize_race_probabilities(
         groups_test,
         bundle["win_classifier"].predict_proba(X_test)[:, 1],
         target_sum=1.0,
+    )
+    pred_pos_lgbm = merge_p1_with_ranker(
+        groups_test,
+        rank_scores_to_positions(groups_test, ranker_scores),
+        win_prob_lgbm,
     )
     pod_prob_lgbm = enforce_podium_win_coherence(
         groups_test,

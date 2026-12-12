@@ -158,6 +158,45 @@ def rank_scores_to_positions(session_keys: pd.Series, scores: np.ndarray) -> np.
     return positions.astype(int).to_numpy()
 
 
+def merge_p1_with_ranker(
+    session_keys: pd.Series,
+    ranker_positions: np.ndarray,
+    p_win: np.ndarray,
+) -> np.ndarray:
+    """Promote the highest-P(Win) driver to P1 within each race and keep ranker order for P2..N.
+
+    Ties in ``p_win`` are broken by better (smaller) ``ranker_positions``. Drivers previously
+    ranked ahead of the promoted winner shift down by one slot, preserving a valid 1..N ranking.
+    """
+    rk_pos = np.asarray(ranker_positions, dtype=int)
+    win_p = np.asarray(p_win, dtype=float)
+    if len(rk_pos) == 0:
+        return rk_pos.copy()
+
+    out = np.empty(len(rk_pos), dtype=int)
+    sk = session_keys.reset_index(drop=True)
+    for _, idx in sk.groupby(sk, sort=False).groups.items():
+        idx_arr = np.asarray(idx, dtype=int)
+        if len(idx_arr) == 1:
+            out[idx_arr[0]] = 1
+            continue
+
+        rk_order = idx_arr[np.argsort(rk_pos[idx_arr], kind="mergesort")]
+        safe_win_p = np.nan_to_num(win_p[rk_order], nan=-np.inf)
+        best_local = int(np.argmax(safe_win_p))
+
+        merged = np.empty(len(rk_order), dtype=int)
+        merged[0] = rk_order[best_local]
+        if best_local > 0:
+            merged[1 : best_local + 1] = rk_order[:best_local]
+        if best_local + 1 < len(rk_order):
+            merged[best_local + 1 :] = rk_order[best_local + 1 :]
+
+        out[merged] = np.arange(1, len(merged) + 1, dtype=int)
+
+    return out
+
+
 def normalize_race_probabilities(
     session_keys: pd.Series,
     raw_probs: np.ndarray,

@@ -24,11 +24,12 @@ from src.models.common import (
     align_categories,
     enforce_podium_win_coherence,
     fill_unranked_positions,
+    merge_p1_with_ranker,
     normalize_race_probabilities,
     rank_scores_to_positions,
     standardize_constructor_id,
 )
-from src.models.model_a.evaluate import DEFAULT_TEST_2025_PATH
+from src.models.model_a.evaluate import DEFAULT_TEST_2025_PATH, fetch_season_dataset
 from src.models.model_a.train import DEFAULT_BUNDLE_PATH, DEFAULT_DATASET_PATH
 from src.models.model_a_plus.features import DEFAULT_TRAIN_CACHE_PATH, build_eval_year_dataset
 from src.models.model_a_plus.model import DEFAULT_BUNDLE_PATH as DEFAULT_PLUS_BUNDLE_PATH, predict_plus
@@ -55,70 +56,16 @@ DEFAULT_PLUS_TRAIN_PATH = DEFAULT_TRAIN_CACHE_PATH
 
 
 def load_year_races(year: int, train_path: Path, test_2025_path: Path) -> pd.DataFrame:
-    """Load race rows for the requested year from local datasets or F1Archive API."""
-    frames: list[pd.DataFrame] = []
-    for path in (train_path, test_2025_path):
-        if path.exists():
-            df = pd.read_parquet(path)
-            if "year" in df.columns:
-                sub = df.loc[df["year"] == year].copy()
-                if not sub.empty:
-                    frames.append(sub)
+    """Load race rows for the requested year from training cache, synced cleaned data, or F1Archive API."""
+    if year <= config.TRAIN_LAST_YEAR and train_path.exists():
+        df = pd.read_parquet(train_path)
+        if "year" in df.columns:
+            sub = df.loc[df["year"] == year].copy()
+            if not sub.empty:
+                return sub.reset_index(drop=True)
 
-    if frames:
-        return pd.concat(frames, ignore_index=True)
-
-    # Fallback: fetch directly from F1Archive API for any other archived year
-    client = F1ArchiveClient()
-    season = client.get_season(year)
-    gp_events = [e for e in season.get("events", []) if not e.get("is_testing")]
-    rows: list[pd.DataFrame] = []
-    for event in gp_events:
-        slug = event["slug"]
-        has_race = any(
-            (s.get("slug") or s.get("session_slug") or s.get("name", "")).lower() == "race"
-            for s in event.get("sessions", [])
-        )
-        if not has_race:
-            continue
-        res = client.get_session_results(year, slug, "race")
-        if res.empty:
-            continue
-        res = res.copy()
-        res["session_key"] = f"{year}-{slug}-race"
-        res["year"] = year
-        res["round"] = int(event.get("round", 0))
-        res["circuit_key"] = str(event.get("circuit_key", event.get("circuit", "UNKNOWN"))).strip().upper()
-        rows.append(res)
-
-    if not rows:
-        raise ValueError(f"No race data found for year {year}.")
-
-    raw = pd.concat(rows, ignore_index=True)
-    driver_name = raw["full_name"] if "full_name" in raw.columns else pd.Series(pd.NA, index=raw.index)
-    if "name_acronym" in raw.columns:
-        driver_name = driver_name.fillna(raw["name_acronym"])
-    if "driver_id" in raw.columns:
-        driver_name = driver_name.fillna(raw["driver_id"])
-
-    grid_col = "grid" if "grid" in raw.columns else "grid_position"
-    grid_num = pd.to_numeric(raw[grid_col], errors="coerce")
-    grid_position = grid_num.where(grid_num > 0, np.nan).fillna(20).astype(int)
-    final_position = fill_unranked_positions(raw)
-
-    return pd.DataFrame(
-        {
-            "session_key": raw["session_key"].astype("string"),
-            "year": raw["year"].astype(int),
-            "round": raw["round"].astype(int),
-            "grid_position": grid_position,
-            "driver_id": driver_name.astype("string").str.strip().str.upper().fillna("UNKNOWN"),
-            "constructor_id": standardize_constructor_id(raw["team_name"]),
-            "circuit_key": raw["circuit_key"].astype("string").str.strip().str.upper().fillna("UNKNOWN"),
-            "final_position": final_position,
-            "status": raw["status"].astype("string") if "status" in raw.columns else "",
-        }
-    )
+    cache_path = test_2025_path if year == 2025 else config.DATASETS_DIR / f"model_a_test_{year}.parquet"
+    return fetch_season_dataset(year, cache_path)
 
 
 def select_race(df_year: pd.DataFrame, race_arg: str | None) -> str:
@@ -170,9 +117,11 @@ def predict_and_display(race_df: pd.DataFrame, bundle: dict, model_version: str)
         X = aligned[bundle["features"]]
         groups = aligned["session_key"]
         scores = bundle["ranker"].predict(X)
-        pred_pos = rank_scores_to_positions(groups, scores)
         win_probs = normalize_race_probabilities(
             groups, bundle["win_classifier"].predict_proba(X)[:, 1], target_sum=1.0
+        )
+        pred_pos = merge_p1_with_ranker(
+            groups, rank_scores_to_positions(groups, scores), win_probs
         )
         pod_probs = enforce_podium_win_coherence(
             groups,
@@ -207,7 +156,7 @@ def predict_and_display(race_df: pd.DataFrame, bundle: dict, model_version: str)
     print(f"\n==================== {session_key} ====================")
     print("\n--- Expected vs Actual Winner ---")
     print(
-        f"Expected Winner (Ranker #1) : {pred_order.iloc[0]['driver_id']} "
+        f"Expected Winner (P1)        : {pred_order.iloc[0]['driver_id']} "
         f"({pred_order.iloc[0]['constructor_id']}, Grid P{pred_order.iloc[0]['grid_position']})"
     )
     print(

@@ -24,6 +24,7 @@ from src.models.common import (
     compute_group_sizes,
     enforce_podium_win_coherence,
     mean_per_race_spearman,
+    merge_p1_with_ranker,
     normalize_race_probabilities,
     rank_scores_to_positions,
 )
@@ -142,11 +143,15 @@ def run_cross_validation(df: pd.DataFrame) -> dict[str, dict[str, float]]:
         pod_lr.fit(X_grid_train, y_pod[train_idx])
         oof_pod_logreg[val_idx] = pod_lr.predict_proba(X_grid_val)[:, 1]
 
-    # Post-process OOF predictions per race
-    oof_ranker_pos = rank_scores_to_positions(groups, oof_ranker_score)
+    # Post-process OOF predictions per race (P1 from calibrated P(Win), P2..N from ranker)
     grid_baseline_pos = df["grid_position"].to_numpy()
 
     oof_win_lgbm_norm = normalize_race_probabilities(groups, oof_win_lgbm, target_sum=1.0)
+    oof_ranker_pos = merge_p1_with_ranker(
+        groups,
+        rank_scores_to_positions(groups, oof_ranker_score),
+        oof_win_lgbm_norm,
+    )
     oof_pod_lgbm_norm = enforce_podium_win_coherence(
         groups, oof_win_lgbm_norm, normalize_race_probabilities(groups, oof_pod_lgbm, target_sum=3.0), target_sum=3.0
     )

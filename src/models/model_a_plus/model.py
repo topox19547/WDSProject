@@ -24,6 +24,7 @@ from src import config
 from src.models.common import (
     compute_group_sizes,
     enforce_podium_win_coherence,
+    merge_p1_with_ranker,
     normalize_race_probabilities,
     rank_scores_to_positions,
 )
@@ -250,6 +251,9 @@ def predict_plus(
         groups, (1.0 - blend_alpha) * p_pod_lgbm + blend_alpha * p_pod_lr, target_sum=3.0
     )
     p_pod = enforce_podium_win_coherence(groups, p_win, p_pod, target_sum=3.0)
+
+    # 4. Merge P1 from calibrated P(Win) with hybrid ranker order for P2..N
+    pred_pos = merge_p1_with_ranker(groups, pred_pos, p_win)
 
     return pred_pos, p_win, p_pod
 
