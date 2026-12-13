@@ -1489,34 +1489,55 @@ def main() -> None:
     # Discover available seasons from master dataset (fast, ~90ms cached)
     df_master = cached_model_c_master()
     all_years = sorted(df_master["year"].unique().tolist(), reverse=True)
+    # Model C is restricted to post-training seasons (2025+)
+    available_years = (
+        [y for y in all_years if y > config.TRAIN_LAST_YEAR]
+        if model_version == "c"
+        else all_years
+    )
+    if not available_years:
+        st.error(f"No seasons after {config.TRAIN_LAST_YEAR} found for Model C.")
+        return
 
     def _season_format(y: int) -> str:
         if config.is_train_year(y):
             return f"{y} (Training data)"
         return f"{y} (Eval)"
 
+    saved_year = st.session_state.get("selected_season_year")
+    if saved_year in available_years:
+        st.session_state["season_selector"] = saved_year
+    else:
+        st.session_state["selected_season_year"] = available_years[0]
+        st.session_state["season_selector"] = available_years[0]
+
+    def _on_season_change() -> None:
+        st.session_state["selected_season_year"] = st.session_state["season_selector"]
+
     year = st.sidebar.selectbox(
         "Season",
-        all_years,
-        index=0,
+        available_years,
+        key="season_selector",
         format_func=_season_format,
+        on_change=_on_season_change,
         help=(
             f"Models A, A+, and B are trained on fixed {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} data "
-            f"(so those seasons are in-sample). Model C also trains on {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} "
-            f"plus any earlier {config.TRAIN_LAST_YEAR + 1}+ races, but always excludes the selected GP and later races "
-            "so every prediction is out-of-sample."
+            f"(in-sample for those seasons). Model C trains on {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} "
+            f"plus earlier {config.TRAIN_LAST_YEAR + 1}+ races strictly before each selected GP, and is enabled "
+            f"for {config.TRAIN_LAST_YEAR + 1}+ seasons."
         ),
     )
-    if config.is_train_year(year):
-        if model_version == "c":
-            st.sidebar.caption(
-                f"ℹ️ {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} are base training seasons "
-                "(Model C still trains strictly on races prior to the selected GP)."
-            )
-        else:
-            st.sidebar.caption(
-                f"ℹ️ {year} is part of the {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} training data for this model."
-            )
+    st.session_state["selected_season_year"] = year
+
+    if model_version == "c":
+        st.sidebar.caption(
+            f"ℹ️ Model C is enabled for {config.TRAIN_LAST_YEAR + 1}+ races only "
+            f"(use Model B for {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR})."
+        )
+    elif config.is_train_year(year):
+        st.sidebar.caption(
+            f"ℹ️ {year} is part of the {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} training data for this model."
+        )
 
     # Race list for the selected season
     if model_version == "b":
@@ -1600,7 +1621,7 @@ def main() -> None:
             save_c_disk = st.checkbox(
                 "Save fitted bundle to disk cache",
                 value=True,
-                help="Writes to models/model_c_cache/ (LRU max 10). Uncheck to keep in RAM only.",
+                help="Writes to models/model_c_cache/ (no file limit). Uncheck to keep in RAM only.",
             )
 
         try:

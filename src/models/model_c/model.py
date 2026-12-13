@@ -51,7 +51,7 @@ DEFAULT_DECAY_PER_SEASON = 0.25
 RACES_PER_SEASON = 24.0
 DEFAULT_L1_WEIGHT = 0.65
 MIN_TRAIN_RACES = 3
-DEFAULT_MAX_CACHED_BUNDLES = 10
+DEFAULT_MAX_CACHED_BUNDLES: int | None = None  # Unlimited disk cache by default
 
 
 def compute_continuous_lap_weights(
@@ -544,9 +544,9 @@ def _cutoff_cache_path(
     return Path(cache_dir) / f"model_c_{safe_last}_{short_hash}.joblib"
 
 
-def _prune_bundle_cache(cache_dir: Path, max_cached: int) -> None:
-    """Evict least-recently-used Model C cutoff bundles when cache exceeds ``max_cached`` files."""
-    if max_cached <= 0 or not cache_dir.is_dir():
+def _prune_bundle_cache(cache_dir: Path, max_cached: int | None) -> None:
+    """Evict least-recently-used Model C cutoff bundles only when a positive ``max_cached`` cap is set."""
+    if max_cached is None or max_cached <= 0 or not cache_dir.is_dir():
         return
     files = sorted(cache_dir.glob("model_c_*.joblib"), key=lambda p: p.stat().st_mtime, reverse=True)
     for stale in files[max_cached:]:
@@ -562,7 +562,7 @@ def fit_or_load_model_c(
     decay_per_season: float = DEFAULT_DECAY_PER_SEASON,
     use_cache: bool = True,
     retrain: bool = False,
-    max_cached_bundles: int = DEFAULT_MAX_CACHED_BUNDLES,
+    max_cached_bundles: int | None = DEFAULT_MAX_CACHED_BUNDLES,
 ) -> tuple[dict[str, Any], bool, Path]:
     """Load a cached Model C bundle for this exact training cutoff, or fit and cache a new one."""
     cache_path = _cutoff_cache_path(df_train, cache_dir=cache_dir, decay_per_season=decay_per_season)
