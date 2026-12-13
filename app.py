@@ -349,7 +349,6 @@ CUSTOM_CSS = """
     }
     .pit-in { background: #E10600; color: #FFFFFF; }
     .pit-out { background: #0EA5E9; color: #FFFFFF; }
-    .pit-soon { background: rgba(245, 158, 11, 0.22); color: #FBBF24; border: 1px solid rgba(245, 158, 11, 0.45); }
     .pit-uc { background: rgba(168, 85, 247, 0.22); color: #D8B4FE; border: 1px solid rgba(168, 85, 247, 0.45); }
     .comp-ok { color: #34D399; font-size: 0.65rem; font-weight: 700; }
     .comp-req { color: #FBBF24; font-size: 0.65rem; font-weight: 700; }
@@ -718,17 +717,13 @@ def build_prediction_tower_html(
         move_vs_live = live_pos - pred_pos  # positive = predicted to gain places
         win_prob = float(row["win_prob"])
         pod_prob = float(row["pod_prob"])
-        p_pit3 = float(row["p_pit3"])
         p_more = float(row["p_more_pit"])
         est_pit = float(row["est_pit_in"])
 
         # Head 1 pit probability & timing cell (compact 2-line layout to match Left tower row height)
         if p_more >= 0.25 and np.isfinite(est_pit):
             pred_lap = int(round(lap_num + est_pit))
-            if p_pit3 >= 0.35:
-                line1 = f'<span class="pit-tag pit-soon" style="margin-left:0;">≤3L {p_pit3:.0%}</span> <span style="color:#E5E7EB;font-size:0.74rem;">~L{pred_lap}</span>'
-            else:
-                line1 = f'<span style="color:#E5E7EB;font-size:0.74rem;font-weight:600;">~L{pred_lap}</span> <span style="color:#9CA3AF;font-size:0.7rem;">({p_more:.0%})</span>'
+            line1 = f'<span style="color:#E5E7EB;font-size:0.74rem;font-weight:600;">~L{pred_lap}</span> <span style="color:#9CA3AF;font-size:0.7rem;">({p_more:.0%})</span>'
         else:
             line1 = '<span style="color:#6B7280;font-size:0.74rem;">No stop</span>'
 
@@ -1106,7 +1101,6 @@ def build_pit_strategy_chart(
     for _, row in active_df.iterrows():
         drv = str(row["driver_id"])
         p_more = float(row["p_more_pit"])
-        p_pit3 = float(row["p_pit3"])
         est_in = float(row["est_pit_in"])
         if drv in driver_labels and p_more >= 0.35 and np.isfinite(est_in):
             pred_lap = min(float(race_bundle.total_laps), current_lap + est_in)
@@ -1115,7 +1109,7 @@ def build_pit_strategy_chart(
             pred_hover.append(
                 f"<b>{driver_labels[drv]} — Predicted Next Pit</b><br>"
                 f"Est. Lap ~{pred_lap:.1f} (in {est_in:.1f}L)<br>"
-                f"P(More Pit): {p_more:.0%} · P(≤3L): {p_pit3:.0%}"
+                f"P(More Pit): {p_more:.0%}"
             )
 
     if pred_x:
@@ -1173,7 +1167,9 @@ def build_pit_radar_html(
     is_classified: bool,
 ) -> str:
     """Compact pit-stop telemetry & Head 1 pit window radar table for the current lap."""
-    radar_df = active_df.sort_values(["p_pit3", "p_more_pit"], ascending=False).reset_index(drop=True)
+    radar_df = active_df.sort_values(
+        ["p_more_pit", "est_pit_in"], ascending=[False, True]
+    ).reset_index(drop=True)
     pitting_in = [format_driver_short(str(d)) for d in active_df.loc[active_df["is_pit_in_lap"] == 1, "driver_id"]]
     pitting_out = [format_driver_short(str(d)) for d in active_df.loc[active_df["is_pit_out_lap"] == 1, "driver_id"]]
 
@@ -1193,7 +1189,6 @@ def build_pit_radar_html(
         mand_ok = int(row.get("mandatory_compound_satisfied", 0)) == 1
         undercut = int(row.get("rival_undercut_threat", 0)) == 1
         proj_rejoin = row.get("projected_pit_rejoin_pos", np.nan)
-        p_pit3 = float(row["p_pit3"])
         p_more = float(row["p_more_pit"])
         est_in = float(row["est_pit_in"])
 
@@ -1227,7 +1222,6 @@ def build_pit_radar_html(
             f'  <td class="ctr">{comp_str}</td>'
             f'  <td class="ctr">{rejoin_str}</td>'
             f'  <td class="ctr">{uc_str}</td>'
-            f'  <td class="num">{_prob_bar_html(p_pit3, "#F59E0B")}</td>'
             f'  <td class="num">{_prob_bar_html(p_more, "#06B6D4")}</td>'
             f'  <td class="ctr">{pred_pit_str}</td>'
             f'  {act_td}'
@@ -1251,7 +1245,6 @@ def build_pit_radar_html(
                     <th class="ctr">Rule</th>
                     <th class="ctr">Rejoin</th>
                     <th class="ctr">Undercut</th>
-                    <th class="num">P(Pit ≤3L)</th>
                     <th class="num">P(More Pit)</th>
                     <th class="ctr">Pred Next Pit</th>
                     {act_th}
@@ -1507,7 +1500,12 @@ def main() -> None:
         all_years,
         index=0,
         format_func=_season_format,
-        help=f"Seasons {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} are part of the training dataset for Models A, A+, and B.",
+        help=(
+            f"Models A, A+, and B are trained on fixed {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} data "
+            f"(so those seasons are in-sample). Model C also trains on {config.TRAIN_FIRST_YEAR}–{config.TRAIN_LAST_YEAR} "
+            f"plus any earlier {config.TRAIN_LAST_YEAR + 1}+ races, but always excludes the selected GP and later races "
+            "so every prediction is out-of-sample."
+        ),
     )
     if config.is_train_year(year):
         if model_version == "c":
