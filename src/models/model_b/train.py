@@ -14,7 +14,6 @@ from src import config
 from src.models.model_b.evaluate import evaluate_out_of_sample, run_walk_forward_cv
 from src.models.model_b.features import (
     DEFAULT_DATA_DIR,
-    DEFAULT_PRIORS_DIR,
     DEFAULT_TRAIN_CACHE_PATH,
     build_or_load_eval_year_dataset,
     build_or_load_train_dataset,
@@ -30,7 +29,6 @@ from src.models.model_b.model import (
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build, validate, train, and evaluate Model B (lap-by-lap, configured training years).")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
-    parser.add_argument("--priors-dir", type=Path, default=DEFAULT_PRIORS_DIR)
     parser.add_argument("--cache", type=Path, default=DEFAULT_TRAIN_CACHE_PATH)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE_PATH)
     parser.add_argument("--refresh", action="store_true", help="Rebuild cached Model B parquet dataset.")
@@ -42,7 +40,6 @@ def main() -> None:
     df_18_24 = build_or_load_train_dataset(
         data_dir=args.data_dir,
         cache_path=args.cache,
-        priors_dir=args.priors_dir,
         refresh=args.refresh,
     )
     print(
@@ -71,7 +68,6 @@ def main() -> None:
         df_test = build_or_load_eval_year_dataset(
             target_year=yr,
             data_dir=args.data_dir,
-            priors_dir=args.priors_dir,
             refresh=args.refresh,
         )
         evaluate_out_of_sample(df_18_24, df_test, final_bundle, target_year=yr)

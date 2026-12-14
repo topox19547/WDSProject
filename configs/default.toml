@@ -16,6 +16,5 @@ raw = "data/raw-training-data"        # immutable F1Archive export (parquet)
 api_cache = "data/api_cache"          # per-season tables as downloaded from the API
 raw_api = "data/raw-api"              # API seasons converted to the raw schema (src/data/ingest.py)
 cleaned = "data/cleaned-training-data"
-priors = "data/processed_priors"
 datasets = "data/datasets"
 models = "models"

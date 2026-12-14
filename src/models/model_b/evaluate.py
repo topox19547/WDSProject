@@ -20,7 +20,6 @@ if str(_PROJECT_ROOT) not in sys.path:
 from src import config
 from src.models.model_b.features import (
     DEFAULT_DATA_DIR,
-    DEFAULT_PRIORS_DIR,
     DEFAULT_TRAIN_CACHE_PATH,
     build_or_load_eval_year_dataset,
     build_or_load_train_dataset,
@@ -348,27 +347,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate a saved Model B bundle on out-of-sample season(s).")
     parser.add_argument("--years", type=int, nargs="+", default=list(config.EVAL_YEARS), help="Out-of-sample years to evaluate.")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
-    parser.add_argument("--priors-dir", type=Path, default=DEFAULT_PRIORS_DIR)
     parser.add_argument("--train-cache", type=Path, default=DEFAULT_TRAIN_CACHE_PATH)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE_PATH)
     parser.add_argument("--refresh", action="store_true", help="Rebuild cached test dataset(s).")
-    parser.add_argument("--refresh-api", action="store_true", help="Re-fetch raw API telemetry cache.")
     args = parser.parse_args()
 
     bundle = load_model_b_bundle(args.bundle)
     df_18_24 = build_or_load_train_dataset(
         data_dir=args.data_dir,
         cache_path=args.train_cache,
-        priors_dir=args.priors_dir,
     )
 
     for yr in args.years:
         df_test = build_or_load_eval_year_dataset(
             target_year=yr,
             data_dir=args.data_dir,
-            priors_dir=args.priors_dir,
             refresh=args.refresh,
-            refresh_api=args.refresh_api,
         )
         evaluate_out_of_sample(df_18_24, df_test, bundle, target_year=yr)
 

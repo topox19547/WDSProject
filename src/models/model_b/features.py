@@ -15,7 +15,12 @@ if str(_PROJECT_ROOT) not in sys.path:
 from src import config
 from src.data.clean_training_data import DEFAULT_OUT_DIR, MAX_VALID_SESSION_TS_NS, ensure_cleaned_data, require_year
 from src.data.vocab import normalize_driver_name
-from src.models.common import filter_sunday_races, load_parquet_table
+from src.models.common import (
+    DEFAULT_PIT_LOSS_SEC,
+    compute_causal_circuit_pit_loss,
+    filter_sunday_races,
+    load_parquet_table,
+)
 from src.models.model_a_plus.features import (
     BASE_FEATURES as MODEL_A_PLUS_FEATURES,
     DEFAULT_TRAIN_CACHE_PATH as MODEL_A_PLUS_CACHE_PATH,
@@ -24,14 +29,12 @@ from src.models.model_a_plus.features import (
 )
 
 DEFAULT_DATA_DIR = DEFAULT_OUT_DIR
-DEFAULT_PRIORS_DIR = config.PRIORS_DIR
 DEFAULT_TRAIN_CACHE_PATH = config.DATASETS_DIR / f"model_b_train_{config.TRAIN_TAG}.parquet"
 # Bump when the feature pipeline changes so stale evaluation caches are never reused silently.
 EVAL_CACHE_VERSION = "v2"
 
 WET_COMPOUNDS = {"INTERMEDIATE", "WET"}
 RED_FLAG_PIT_MAX_SEC = 90.0
-DEFAULT_PIT_LOSS_SEC = 22.0
 NEUTRALIZED_PIT_LOSS_FACTOR = 0.55
 
 # Dynamic lap-by-lap features observable strictly at or before the end of lap t
@@ -180,40 +183,6 @@ def _normalize_driver_number_key(series: pd.Series) -> pd.Series:
     s_clean = series.astype("string").str.strip()
     int_str = num.round().astype("Int64").astype("string")
     return int_str.where(num.notna(), s_clean)
-
-
-def _build_lagged_circuit_pit_loss(
-    races: pd.DataFrame,
-    priors_dir: Path,
-) -> pd.Series:
-    """Load strictly lagged circuit pit-lane time loss from track_features.parquet and 2018-2024 track_summary."""
-    out = pd.Series(np.nan, index=races.index, dtype=float)
-    tf_path = priors_dir / "track_features.parquet"
-    if tf_path.exists():
-        tf = pd.read_parquet(tf_path)
-        if "session_key" in tf.columns and "circuit_pit_loss_sec" in tf.columns:
-            lookup = tf.drop_duplicates("session_key").set_index("session_key")["circuit_pit_loss_sec"]
-            out = races["session_key"].map(lookup).astype(float)
-
-    # For out-of-sample years (e.g. 2025+), map circuit name against strictly 2018-2024 track_summary medians
-    ts_path = priors_dir / "track_summary.parquet"
-    fallback_val = DEFAULT_PIT_LOSS_SEC
-    if out.isna().any() and ts_path.exists():
-        ts = pd.read_parquet(ts_path)
-        if "circuit" in ts.columns and "pit_loss_sec_median" in ts.columns:
-            circ_lookup = (
-                ts.assign(_ck=ts["circuit"].astype(str).str.strip().str.lower())
-                .drop_duplicates("_ck")
-                .set_index("_ck")["pit_loss_sec_median"]
-            )
-            if "circuit" in races.columns:
-                mapped = races["circuit"].astype(str).str.strip().str.lower().map(circ_lookup).astype(float)
-                out = out.fillna(mapped)
-            med_val = float(pd.to_numeric(ts["pit_loss_sec_median"], errors="coerce").median())
-            if np.isfinite(med_val):
-                fallback_val = med_val
-
-    return out.fillna(fallback_val).astype(float)
 
 
 def _assemble_lap_by_lap_features(
@@ -688,7 +657,6 @@ def _assemble_lap_by_lap_features(
 
 def build_lap_by_lap_dataset(
     data_dir: Path = DEFAULT_DATA_DIR,
-    priors_dir: Path = DEFAULT_PRIORS_DIR,
     years: tuple[int, ...] | list[int] | None = None,
     df_pre: pd.DataFrame | None = None,
     model_a_plus_cache: Path = MODEL_A_PLUS_CACHE_PATH,
@@ -710,9 +678,17 @@ def build_lap_by_lap_dataset(
     weather = load_parquet_table(data_dir, "weather")
     race_control = load_parquet_table(data_dir, "race_control")
 
+    all_races = filter_sunday_races(sessions).copy()
+    pit_loss_lookup = pd.Series(
+        compute_causal_circuit_pit_loss(all_races, laps).to_numpy(dtype=float),
+        index=all_races["session_key"],
+    )
+
     races = filter_sunday_races(sessions, years).copy()
     races["total_race_laps"] = pd.to_numeric(races["total_laps"], errors="coerce")
-    races["circuit_pit_loss_sec"] = _build_lagged_circuit_pit_loss(races, priors_dir)
+    races["circuit_pit_loss_sec"] = (
+        races["session_key"].map(pit_loss_lookup).fillna(DEFAULT_PIT_LOSS_SEC).astype(float)
+    )
 
     if df_pre is None:
         df_pre = build_or_load_model_a_plus_dataset(data_dir, model_a_plus_cache, refresh=refresh_pre_race)
@@ -735,7 +711,6 @@ def eval_cache_path(target_year: int) -> Path:
 def build_or_load_eval_year_dataset(
     target_year: int,
     data_dir: Path = DEFAULT_DATA_DIR,
-    priors_dir: Path = DEFAULT_PRIORS_DIR,
     dataset_cache_path: Path | None = None,
     refresh: bool = False,
 ) -> pd.DataFrame:
@@ -762,7 +737,6 @@ def build_or_load_eval_year_dataset(
     df_pre = build_model_a_plus_eval_dataset(data_dir, target_year)
     df = build_lap_by_lap_dataset(
         data_dir=data_dir,
-        priors_dir=priors_dir,
         years=[target_year],
         df_pre=df_pre,
     )
@@ -775,7 +749,6 @@ def build_or_load_eval_year_dataset(
 def build_or_load_train_dataset(
     data_dir: Path = DEFAULT_DATA_DIR,
     cache_path: Path = DEFAULT_TRAIN_CACHE_PATH,
-    priors_dir: Path = DEFAULT_PRIORS_DIR,
     refresh: bool = False,
 ) -> pd.DataFrame:
     """Build or load the cached Model B lap-by-lap training dataset (``config.TRAIN_YEARS``)."""
@@ -786,7 +759,7 @@ def build_or_load_train_dataset(
                 df[col] = df[col].astype("category")
             return df
 
-    df = build_lap_by_lap_dataset(data_dir=data_dir, priors_dir=priors_dir, refresh_pre_race=refresh)
+    df = build_lap_by_lap_dataset(data_dir=data_dir, refresh_pre_race=refresh)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(cache_path, index=False)
     return df

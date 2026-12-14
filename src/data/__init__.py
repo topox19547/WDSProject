@@ -1,4 +1,4 @@
-"""Data ingestion, cleaning, and prior calculation modules."""
+"""Data ingestion and cleaning modules."""
 
 from src.data.clean_training_data import DEFAULT_OUT_DIR, DEFAULT_RAW_DIR, ensure_cleaned_data, run_pipeline
 from src.data.f1archive import F1ArchiveClient

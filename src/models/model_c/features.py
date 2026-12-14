@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import re
 import sys
 from typing import Iterable
 
@@ -19,7 +18,11 @@ from src import config
 from src.data.clean_training_data import DEFAULT_OUT_DIR, MAX_VALID_SESSION_TS_NS, ensure_cleaned_data
 from src.data.vocab import normalize_driver_name, to_model_label
 from src.models.common import (
+    DEFAULT_PIT_LOSS_SEC,
+    TRACK_SHRINKAGE_K,
+    canonical_circuit_key as _canonical_circuit_key,
     classify_dnf_status,
+    compute_causal_circuit_pit_loss,
     fill_unranked_positions,
     filter_sunday_races,
     load_parquet_table,
@@ -29,10 +32,8 @@ DEFAULT_DATA_DIR = DEFAULT_OUT_DIR
 MASTER_CACHE_VERSION = "v1"
 DEFAULT_MASTER_CACHE_PATH = config.DATASETS_DIR / f"model_c_laps_all_{MASTER_CACHE_VERSION}.parquet"
 
-TRACK_SHRINKAGE_K = 3.0
 WET_COMPOUNDS = {"INTERMEDIATE", "WET"}
 RED_FLAG_PIT_MAX_SEC = 90.0
-DEFAULT_PIT_LOSS_SEC = 22.0
 NEUTRALIZED_PIT_LOSS_FACTOR = 0.55
 
 MODEL_A_PLUS_FEATURES = [
@@ -211,83 +212,6 @@ def _normalize_driver_number_key(series: pd.Series) -> pd.Series:
     s_clean = series.astype("string").str.strip()
     int_str = num.round().astype("Int64").astype("string")
     return int_str.where(num.notna(), s_clean)
-
-
-def _canonical_circuit_key(races: pd.DataFrame) -> pd.Series:
-    """Return stable circuit key string; fall back to normalized circuit/event slug when circuit_key == 0."""
-    ck_num = pd.to_numeric(races.get("circuit_key"), errors="coerce")
-    ck_str = ck_num.round().astype("Int64").astype("string")
-
-    name_src = (
-        races["circuit"].astype("string")
-        if "circuit" in races.columns
-        else pd.Series(pd.NA, index=races.index, dtype="string")
-    )
-    if "event_slug" in races.columns:
-        name_src = name_src.fillna(races["event_slug"].astype("string"))
-    if "session_key" in races.columns:
-        name_src = name_src.fillna(races["session_key"].astype("string"))
-
-    def _slug(val: object) -> str:
-        if pd.isna(val):
-            return "UNKNOWN"
-        cleaned = re.sub(r"[^A-Z0-9]+", "_", str(val).strip().upper()).strip("_")
-        return f"CIRCUIT_{cleaned}" if cleaned else "UNKNOWN"
-
-    fallback = name_src.map(_slug).astype("string")
-    valid_ck = ck_num.notna() & (ck_num > 0)
-    return ck_str.where(valid_ck, fallback).fillna("UNKNOWN").astype("string")
-
-
-def compute_causal_circuit_pit_loss(races: pd.DataFrame, laps: pd.DataFrame) -> pd.Series:
-    """Compute strictly lagged (shift-1) Empirical Bayes circuit pit-lane time loss directly from cleaned laps."""
-    races_ord = races.sort_values(["year", "round", "session_key"], kind="mergesort").reset_index(drop=True)
-    race_keys = set(races_ord["session_key"])
-
-    laps_r = laps.loc[laps["session_key"].isin(race_keys)].copy()
-    if laps_r.empty:
-        return pd.Series(DEFAULT_PIT_LOSS_SEC, index=races.index, dtype=float)
-
-    laps_r["lap_number"] = pd.to_numeric(laps_r["lap"], errors="coerce")
-    laps_r["lap_duration"] = pd.to_numeric(laps_r["lap_time_ns"], errors="coerce").astype(float) / 1e9
-    is_red = (
-        laps_r["track_status"].fillna("").astype(str).str.contains("5|RED", case=False, regex=True)
-        if "track_status" in laps_r.columns
-        else pd.Series(False, index=laps_r.index)
-    )
-    is_out = laps_r["pit_out_ns"].notna() & (laps_r["lap_number"] > 1) & (~is_red)
-    is_in = laps_r["pit_in_ns"].notna() & (laps_r["lap_number"] >= 1) & (~is_red)
-    laps_r["is_pit_lap"] = is_in | is_out
-
-    clean_mask = (~laps_r["is_pit_lap"]) & (laps_r["lap_number"] > 1) & laps_r["lap_duration"].notna()
-    drv_med = (
-        laps_r.loc[clean_mask]
-        .groupby(["session_key", "driver_number"])["lap_duration"]
-        .median()
-        .rename("_clean_pace")
-    )
-    laps_r = laps_r.merge(drv_med, on=["session_key", "driver_number"], how="left")
-
-    pit_laps = laps_r.loc[laps_r["is_pit_lap"] & laps_r["lap_duration"].notna()].copy()
-    pit_laps["excess_sec"] = pit_laps["lap_duration"] - pit_laps["_clean_pace"]
-    valid_pit = pit_laps.loc[(pit_laps["excess_sec"] > 5.0) & (pit_laps["excess_sec"] < 45.0)]
-    race_pit_loss = (
-        valid_pit.groupby("session_key")["excess_sec"].median().mul(2.0).rename("_race_pit_loss")
-    )
-
-    races_ord["_race_pit_loss"] = races_ord["session_key"].map(race_pit_loss).astype(float)
-    races_ord["_ck"] = _canonical_circuit_key(races_ord)
-
-    # Strictly lagged expanding circuit prior with Empirical Bayes shrinkage toward lagged global prior
-    grp = races_ord.groupby("_ck", sort=False)["_race_pit_loss"]
-    n_visits = grp.transform(lambda s: s.shift(1).expanding(min_periods=1).count()).fillna(0.0)
-    circ_sum = grp.transform(lambda s: s.shift(1).expanding(min_periods=1).sum()).fillna(0.0)
-    global_prior = (
-        races_ord["_race_pit_loss"].shift(1).expanding(min_periods=1).mean().fillna(DEFAULT_PIT_LOSS_SEC)
-    )
-    causal_loss = (circ_sum + TRACK_SHRINKAGE_K * global_prior) / (n_visits + TRACK_SHRINKAGE_K)
-    lookup = pd.Series(causal_loss.to_numpy(dtype=float), index=races_ord["session_key"])
-    return races["session_key"].map(lookup).fillna(DEFAULT_PIT_LOSS_SEC).astype(float)
 
 
 def load_all_race_results(

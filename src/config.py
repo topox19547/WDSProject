@@ -26,7 +26,6 @@ _DEFAULTS: dict[str, Any] = {
         "api_cache": "data/api_cache",
         "raw_api": "data/raw-api",
         "cleaned": "data/cleaned-training-data",
-        "priors": "data/processed_priors",
         "datasets": "data/datasets",
         "models": "models",
     },
@@ -67,7 +66,6 @@ RAW_DIR: Path = _path("raw")
 API_CACHE_DIR: Path = _path("api_cache")
 RAW_API_DIR: Path = _path("raw_api")
 CLEANED_DIR: Path = _path("cleaned")
-PRIORS_DIR: Path = _path("priors")
 DATASETS_DIR: Path = _path("datasets")
 MODELS_DIR: Path = _path("models")
 MODEL_C_CACHE_DIR: Path = MODELS_DIR / "model_c_cache"
