@@ -1,0 +1,19 @@
+{
+  "model": "Model B (Feature Groups)",
+  "validation_method": "Expanding-Window Walk-Forward CV",
+  "val_years": [
+    2021,
+    2022,
+    2023,
+    2024
+  ],
+  "groups": {
+    "pre_race_model_a_plus": 22,
+    "dynamic_pace_physics": 9,
+    "dynamic_position_gaps": 10,
+    "dynamic_tyre_pit": 15,
+    "dynamic_progress_weather": 13,
+    "head1_pit_meta": 3
+  },
+  "elapsed_seconds": 426.85
+}

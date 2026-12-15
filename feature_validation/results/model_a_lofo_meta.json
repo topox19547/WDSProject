@@ -1,0 +1,18 @@
+{
+  "model": "Model A",
+  "validation_method": "Expanding-Window Walk-Forward CV",
+  "val_years": [
+    2021,
+    2022,
+    2023,
+    2024
+  ],
+  "n_features": 4,
+  "features": [
+    "grid_position",
+    "driver_id",
+    "constructor_id",
+    "circuit_key"
+  ],
+  "elapsed_seconds": 14.38
+}

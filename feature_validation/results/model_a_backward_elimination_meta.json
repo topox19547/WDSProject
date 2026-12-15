@@ -1,0 +1,20 @@
+{
+  "model": "model_a",
+  "seeds": [
+    42,
+    7,
+    2024
+  ],
+  "best_step": 1,
+  "best_features": [
+    "grid_position",
+    "constructor_id",
+    "circuit_key"
+  ],
+  "parsimonious_step": 2,
+  "parsimonious_features": [
+    "grid_position",
+    "constructor_id"
+  ],
+  "elapsed_seconds": 27.4
+}

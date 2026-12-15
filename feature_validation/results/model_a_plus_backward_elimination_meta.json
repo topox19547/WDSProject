@@ -1,0 +1,29 @@
+{
+  "model": "model_a_plus",
+  "seeds": [
+    42,
+    7,
+    2024
+  ],
+  "best_step": 13,
+  "best_features": [
+    "grid_position",
+    "qualifying_rank",
+    "drv_roll5_q_gap_pct",
+    "con_roll3_pos",
+    "con_roll8_q_gap_pct",
+    "con_roll8_podium_rate",
+    "circuit_dnf_rate",
+    "driver_id",
+    "circuit_key"
+  ],
+  "parsimonious_step": 17,
+  "parsimonious_features": [
+    "grid_position",
+    "qualifying_rank",
+    "con_roll3_pos",
+    "con_roll8_q_gap_pct",
+    "driver_id"
+  ],
+  "elapsed_seconds": 619.9
+}

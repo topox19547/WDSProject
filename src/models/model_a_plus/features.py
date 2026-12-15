@@ -31,15 +31,11 @@ BASE_FEATURES = [
     "grid_position",
     "qualifying_rank",
     "qualifying_gap_pct",
-    "grid_penalty_delta",
-    "drv_roll5_pos",
     "drv_roll10_pos",
     "drv_roll5_grid_gain",
     "drv_roll10_dnf_rate",
     "drv_roll5_q_gap_pct",
-    "drv_season_pos",
     "con_roll3_pos",
-    "con_roll8_pos",
     "con_roll3_q_gap_pct",
     "con_roll8_q_gap_pct",
     "con_roll8_podium_rate",
@@ -48,10 +44,9 @@ BASE_FEATURES = [
     "circuit_grid_corr",
     "circuit_dnf_rate",
     "driver_id",
-    "constructor_id",
     "circuit_key",
 ]
-CATEGORICAL_COLUMNS = ["driver_id", "constructor_id", "circuit_key"]
+CATEGORICAL_COLUMNS = ["driver_id", "circuit_key"]
 
 
 def _extract_best_qual_ns(df: pd.DataFrame) -> pd.Series:

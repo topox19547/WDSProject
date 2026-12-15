@@ -27,6 +27,7 @@ from src.models.common import (
 from src.models.model_b.features import (
     CATEGORICAL_COLUMNS,
     HEAD1_FEATURES,
+    HEAD1_LAPS_FEATURES,
     HEAD1_META_COLUMNS,
     HEAD2_FEATURES,
 )
@@ -251,7 +252,7 @@ def _build_head1_classifier() -> LGBMClassifier:
         reg_lambda=5.0,
         reg_alpha=1.0,
         random_state=RANDOM_STATE,
-        n_jobs=-1,
+        n_jobs=8,
         verbose=-1,
     )
 
@@ -270,7 +271,7 @@ def _build_head1_regressor() -> LGBMRegressor:
         reg_lambda=5.0,
         reg_alpha=1.0,
         random_state=RANDOM_STATE,
-        n_jobs=-1,
+        n_jobs=8,
         verbose=-1,
     )
 
@@ -291,7 +292,7 @@ def _build_head2_position_regressor() -> LGBMRegressor:
         reg_lambda=8.0,
         reg_alpha=1.5,
         random_state=RANDOM_STATE,
-        n_jobs=-1,
+        n_jobs=8,
         verbose=-1,
     )
 
@@ -310,7 +311,7 @@ def _build_head2_ranker() -> LGBMRanker:
         reg_lambda=8.0,
         reg_alpha=1.5,
         random_state=RANDOM_STATE,
-        n_jobs=-1,
+        n_jobs=8,
         verbose=-1,
     )
 
@@ -329,7 +330,7 @@ def _build_head2_classifier() -> LGBMClassifier:
         reg_lambda=8.0,
         reg_alpha=1.5,
         random_state=RANDOM_STATE,
-        n_jobs=-1,
+        n_jobs=8,
         verbose=-1,
     )
 
@@ -341,6 +342,7 @@ def fit_head1_and_oof(
 ) -> tuple[dict[str, Any], pd.DataFrame]:
     """Fit 3-fold race-grouped Head 1 pit-stop models and return (head1_bundle, oof_meta_df)."""
     X = df_train[HEAD1_FEATURES]
+    X_laps = df_train[HEAD1_LAPS_FEATURES]
     race_groups = df_train["session_key"]
     y_future = df_train["has_future_pit"].to_numpy(dtype=np.int32)
     y_pit3 = df_train["pit_within_3_laps"].to_numpy(dtype=np.int32)
@@ -373,8 +375,8 @@ def fit_head1_and_oof(
 
         unc_tr = f_tr[(y_future[f_tr] == 1) & np.isfinite(y_laps[f_tr])]
         m_lu = _build_head1_regressor()
-        m_lu.fit(X.iloc[unc_tr], y_laps[unc_tr], sample_weight=weights[unc_tr])
-        oof_laps[f_va] = np.clip(m_lu.predict(X_va), 0.5, np.maximum(laps_rem[f_va], 1.0))
+        m_lu.fit(X_laps.iloc[unc_tr], y_laps[unc_tr], sample_weight=weights[unc_tr])
+        oof_laps[f_va] = np.clip(m_lu.predict(X_laps.iloc[f_va]), 0.5, np.maximum(laps_rem[f_va], 1.0))
         laps_models.append(m_lu)
 
     a_fut, b_fut = _fit_platt_binary(oof_fut_log, y_future, sample_weight=weights)
@@ -391,6 +393,7 @@ def fit_head1_and_oof(
         "pit3_slope": a_p3,
         "pit3_intercept": b_p3,
         "laps_until_models": laps_models,
+        "laps_until_features": list(HEAD1_LAPS_FEATURES),
     }
     oof_meta = pd.DataFrame(
         {
@@ -403,14 +406,21 @@ def fit_head1_and_oof(
     return head1_bundle, oof_meta
 
 
-def predict_head1(df: pd.DataFrame, head1_bundle: dict[str, Any]) -> pd.DataFrame:
+def predict_head1(
+    df: pd.DataFrame,
+    head1_bundle: dict[str, Any],
+    features: list[str] | None = None,
+) -> pd.DataFrame:
     """Run Head 1 bagged pit-stop models on any lap-by-lap DataFrame."""
-    X = df[HEAD1_FEATURES]
+    clf_feats = features if features is not None else HEAD1_FEATURES
+    laps_feats = head1_bundle.get("laps_until_features", clf_feats)
+    X = df[clf_feats]
+    X_laps = df[laps_feats]
     laps_rem = df["laps_remaining"].to_numpy(dtype=float)
 
     fut_log = np.mean([m.predict(X, raw_score=True) for m in head1_bundle["will_pit_models"]], axis=0)
     p3_log = np.mean([m.predict(X, raw_score=True) for m in head1_bundle["pit3_models"]], axis=0)
-    raw_laps = np.mean([m.predict(X) for m in head1_bundle["laps_until_models"]], axis=0)
+    raw_laps = np.mean([m.predict(X_laps) for m in head1_bundle["laps_until_models"]], axis=0)
 
     p_fut = expit(head1_bundle["will_pit_slope"] * fut_log + head1_bundle["will_pit_intercept"])
     p_pit3 = np.minimum(expit(head1_bundle["pit3_slope"] * p3_log + head1_bundle["pit3_intercept"]), p_fut)
@@ -557,7 +567,7 @@ def predict_model_b(
         df_aligned[col] = pd.Categorical(df_aligned[col].astype("string"), dtype=dtype)
 
     # Head 1: Pit-Stop Timing predictions
-    h1_preds = predict_head1(df_aligned, bundle["head1"])
+    h1_preds = predict_head1(df_aligned, bundle["head1"], features=bundle.get("head1_features"))
     for col in HEAD1_META_COLUMNS:
         df_aligned[col] = h1_preds[col].to_numpy()
 

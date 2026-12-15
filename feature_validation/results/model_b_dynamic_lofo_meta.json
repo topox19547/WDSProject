@@ -1,0 +1,6 @@
+{
+  "model": "Model B (54-feature base) \u2014 Dynamic Feature Subgroups",
+  "validation_method": "Expanding-Window Walk-Forward CV (2021-2024) + Paired Race Bootstrap",
+  "seed": 42,
+  "elapsed_seconds": 820.4
+}

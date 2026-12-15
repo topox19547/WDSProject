@@ -1,0 +1,37 @@
+{
+  "model": "Model A+",
+  "validation_method": "Expanding-Window Walk-Forward CV",
+  "val_years": [
+    2021,
+    2022,
+    2023,
+    2024
+  ],
+  "n_features": 22,
+  "features": [
+    "grid_position",
+    "qualifying_rank",
+    "qualifying_gap_pct",
+    "grid_penalty_delta",
+    "drv_roll5_pos",
+    "drv_roll10_pos",
+    "drv_roll5_grid_gain",
+    "drv_roll10_dnf_rate",
+    "drv_roll5_q_gap_pct",
+    "drv_season_pos",
+    "con_roll3_pos",
+    "con_roll8_pos",
+    "con_roll3_q_gap_pct",
+    "con_roll8_q_gap_pct",
+    "con_roll8_podium_rate",
+    "con_season_pos",
+    "con_season_q_gap_pct",
+    "circuit_grid_corr",
+    "circuit_dnf_rate",
+    "driver_id",
+    "constructor_id",
+    "circuit_key"
+  ],
+  "notes": "When grid_position is removed, the 10% Grid LogReg probability anchor is also disabled to prevent leakage.",
+  "elapsed_seconds": 25.3
+}

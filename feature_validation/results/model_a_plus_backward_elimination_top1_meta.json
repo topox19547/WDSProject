@@ -1,0 +1,28 @@
+{
+  "model": "model_a_plus",
+  "include_top1": true,
+  "seeds": [
+    42,
+    7,
+    2024
+  ],
+  "best_step": 16,
+  "best_features": [
+    "qualifying_rank",
+    "grid_penalty_delta",
+    "con_roll8_pos",
+    "con_roll8_q_gap_pct",
+    "con_roll8_podium_rate",
+    "driver_id"
+  ],
+  "parsimonious_step": 16,
+  "parsimonious_features": [
+    "qualifying_rank",
+    "grid_penalty_delta",
+    "con_roll8_pos",
+    "con_roll8_q_gap_pct",
+    "con_roll8_podium_rate",
+    "driver_id"
+  ],
+  "elapsed_seconds": 600.7
+}

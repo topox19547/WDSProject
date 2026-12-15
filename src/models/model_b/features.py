@@ -22,11 +22,18 @@ from src.models.common import (
     load_parquet_table,
 )
 from src.models.model_a_plus.features import (
-    BASE_FEATURES as MODEL_A_PLUS_FEATURES,
     DEFAULT_TRAIN_CACHE_PATH as MODEL_A_PLUS_CACHE_PATH,
     build_eval_year_dataset as build_model_a_plus_eval_dataset,
     build_or_load_train_dataset as build_or_load_model_a_plus_dataset,
 )
+
+# Pruned pre-race features consumed by Model B (Walk-Forward + paired race bootstrap winner: dynamic+con_pace).
+MODEL_A_PLUS_FEATURES = [
+    "con_roll3_pos",
+    "con_roll8_q_gap_pct",
+    "con_roll8_podium_rate",
+    "circuit_dnf_rate",
+]
 
 DEFAULT_DATA_DIR = DEFAULT_OUT_DIR
 DEFAULT_TRAIN_CACHE_PATH = config.DATASETS_DIR / f"model_b_train_{config.TRAIN_TAG}.parquet"
@@ -98,18 +105,17 @@ HEAD1_META_COLUMNS = [
     "pred_laps_until_next_pit",
 ]
 
-# Head 1 (Pit-Stop Timing) consumes all pre-race Model A+ features + all dynamic race-state features
+# Head 1 (Pit-Stop Timing) consumes pruned pre-race + dynamic features; laps_until_next_pit also uses circuit_key
 HEAD1_FEATURES = MODEL_A_PLUS_FEATURES + DYNAMIC_FEATURES
+HEAD1_LAPS_FEATURES = HEAD1_FEATURES + ["circuit_key"]
 
-# Head 2 (Final Position, Win & Podium) adds Head 1 out-of-fold pit predictions
+# Head 2 (Final Position, Win & Podium) adds Head 1 out-of-fold pit predictions (no static IDs)
 HEAD2_FEATURES = HEAD1_FEATURES + HEAD1_META_COLUMNS
 
 CATEGORICAL_COLUMNS = [
-    "driver_id",
-    "constructor_id",
-    "circuit_key",
     "compound",
     "track_status_clean",
+    "circuit_key",
 ]
 
 
@@ -247,10 +253,23 @@ def _assemble_lap_by_lap_features(
     df["total_race_laps"] = df["total_race_laps"].fillna(max_lap_seen).astype(int)
     df["total_race_laps"] = np.maximum(df["total_race_laps"], df["lap_number"])
 
-    # Attach Model A+ pre-race features & race targets on (session_key, driver_id)
-    pre_cols = ["session_key", "driver_id", "final_position", "is_winner", "is_podium", "status"] + [
-        c for c in MODEL_A_PLUS_FEATURES if c != "driver_id"
-    ]
+    # Attach Model A+ pre-race features, UI/eval metadata, & race targets on (session_key, driver_id)
+    pre_cols = list(
+        dict.fromkeys(
+            [
+                "session_key",
+                "driver_id",
+                "constructor_id",
+                "circuit_key",
+                "grid_position",
+                "final_position",
+                "is_winner",
+                "is_podium",
+                "status",
+            ]
+            + MODEL_A_PLUS_FEATURES
+        )
+    )
     df_pre_join = df_pre[pre_cols].copy()
     df_pre_join["driver_id"] = df_pre_join["driver_id"].astype("string")
     df_pre_join = df_pre_join.drop_duplicates(["session_key", "driver_id"])
@@ -635,6 +654,10 @@ def _assemble_lap_by_lap_features(
             "year",
             "round",
             "driver_number_key",
+            "driver_id",
+            "constructor_id",
+            "circuit_key",
+            "grid_position",
             "final_position",
             "is_winner",
             "is_podium",

@@ -36,29 +36,12 @@ WET_COMPOUNDS = {"INTERMEDIATE", "WET"}
 RED_FLAG_PIT_MAX_SEC = 90.0
 NEUTRALIZED_PIT_LOSS_FACTOR = 0.55
 
+# Pruned pre-race features matching Model B (dynamic+con_pace).
 MODEL_A_PLUS_FEATURES = [
-    "grid_position",
-    "qualifying_rank",
-    "qualifying_gap_pct",
-    "grid_penalty_delta",
-    "drv_roll5_pos",
-    "drv_roll10_pos",
-    "drv_roll5_grid_gain",
-    "drv_roll10_dnf_rate",
-    "drv_roll5_q_gap_pct",
-    "drv_season_pos",
     "con_roll3_pos",
-    "con_roll8_pos",
-    "con_roll3_q_gap_pct",
     "con_roll8_q_gap_pct",
     "con_roll8_podium_rate",
-    "con_season_pos",
-    "con_season_q_gap_pct",
-    "circuit_grid_corr",
     "circuit_dnf_rate",
-    "driver_id",
-    "constructor_id",
-    "circuit_key",
 ]
 
 # Dynamic lap-by-lap features observable strictly at or before the end of lap t
@@ -124,14 +107,13 @@ HEAD1_META_COLUMNS = [
 ]
 
 HEAD1_FEATURES = MODEL_A_PLUS_FEATURES + DYNAMIC_FEATURES
+HEAD1_LAPS_FEATURES = HEAD1_FEATURES + ["circuit_key"]
 HEAD2_FEATURES = HEAD1_FEATURES + HEAD1_META_COLUMNS
 
 CATEGORICAL_COLUMNS = [
-    "driver_id",
-    "constructor_id",
-    "circuit_key",
     "compound",
     "track_status_clean",
+    "circuit_key",
 ]
 
 
@@ -496,17 +478,25 @@ def _assemble_universal_lap_features(
     df["total_race_laps"] = df["total_race_laps"].fillna(max_lap_seen).astype(int)
     df["total_race_laps"] = np.maximum(df["total_race_laps"], df["lap_number"])
 
-    # Attach pre-race features & optional targets on (session_key, driver_id)
-    pre_cols = [
-        "session_key",
-        "driver_id",
-        "field_size",
-        "final_position",
-        "is_winner",
-        "is_podium",
-        "is_classified_race",
-        "status",
-    ] + [c for c in MODEL_A_PLUS_FEATURES if c != "driver_id"]
+    # Attach pre-race features, UI/eval metadata, & optional targets on (session_key, driver_id)
+    pre_cols = list(
+        dict.fromkeys(
+            [
+                "session_key",
+                "driver_id",
+                "constructor_id",
+                "circuit_key",
+                "grid_position",
+                "field_size",
+                "final_position",
+                "is_winner",
+                "is_podium",
+                "is_classified_race",
+                "status",
+            ]
+            + MODEL_A_PLUS_FEATURES
+        )
+    )
     df_pre_join = df_pre[pre_cols].copy()
     df_pre_join["driver_id"] = df_pre_join["driver_id"].astype("string")
     df_pre_join = df_pre_join.drop_duplicates(["session_key", "driver_id"])
@@ -921,6 +911,10 @@ def _assemble_universal_lap_features(
             "race_idx",
             "is_classified_race",
             "driver_number_key",
+            "driver_id",
+            "constructor_id",
+            "circuit_key",
+            "grid_position",
             "final_position",
             "is_winner",
             "is_podium",

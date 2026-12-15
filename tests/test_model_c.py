@@ -373,8 +373,8 @@ class ModelCFitPredictCacheTest(unittest.TestCase):
             self.assertEqual(df_train["session_key"].nunique(), 4)
             self.assertNotIn("2026-kyalami-race", set(df_train["session_key"]))
             # Unseen 2026 team (CADILLAC) and circuit (CIRCUIT_KYALAMI) must NOT leak into training categories
-            self.assertNotIn("CADILLAC", set(df_train["constructor_id"].cat.categories))
-            self.assertNotIn("CIRCUIT_KYALAMI", set(df_train["circuit_key"].cat.categories))
+            self.assertNotIn("CADILLAC", set(df_train["constructor_id"].astype(str)))
+            self.assertNotIn("CIRCUIT_KYALAMI", set(df_train["circuit_key"].astype(str)))
 
             # Early race with insufficient history raises ValueError
             with self.assertRaises(ValueError):
