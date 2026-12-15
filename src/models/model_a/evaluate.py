@@ -27,7 +27,6 @@ from src.models.common import (
     filter_sunday_races,
     load_parquet_table,
     mean_per_race_spearman,
-    merge_p1_with_ranker,
     normalize_race_probabilities,
     rank_scores_to_positions,
     standardize_constructor_id,
@@ -238,19 +237,15 @@ def evaluate_on_year(
         for col in bundle["categorical_dtypes"]
     }
 
-    # Model A predictions (P1 from calibrated P(Win), P2..N from ranker)
+    # Model A predictions
     ranker_scores = bundle["ranker"].predict(X_test)
+    pred_pos_lgbm = rank_scores_to_positions(groups_test, ranker_scores)
     pred_pos_grid = df_test["grid_position"].to_numpy()
 
     win_prob_lgbm = normalize_race_probabilities(
         groups_test,
         bundle["win_classifier"].predict_proba(X_test)[:, 1],
         target_sum=1.0,
-    )
-    pred_pos_lgbm = merge_p1_with_ranker(
-        groups_test,
-        rank_scores_to_positions(groups_test, ranker_scores),
-        win_prob_lgbm,
     )
     pod_prob_lgbm = enforce_podium_win_coherence(
         groups_test,

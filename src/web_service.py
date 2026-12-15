@@ -21,7 +21,6 @@ from src.data.clean_training_data import DEFAULT_OUT_DIR, ensure_cleaned_data
 from src.models.common import (
     align_categories,
     enforce_podium_win_coherence,
-    merge_p1_with_ranker,
     normalize_race_probabilities,
     rank_scores_to_positions,
 )
@@ -475,11 +474,9 @@ def predict_pre_race(
         X = aligned[bundle["features"]]
         groups = aligned["session_key"]
         scores = bundle["ranker"].predict(X)
+        pred_pos = rank_scores_to_positions(groups, scores)
         win_probs = normalize_race_probabilities(
             groups, bundle["win_classifier"].predict_proba(X)[:, 1], target_sum=1.0
-        )
-        pred_pos = merge_p1_with_ranker(
-            groups, rank_scores_to_positions(groups, scores), win_probs
         )
         pod_probs = enforce_podium_win_coherence(
             groups,

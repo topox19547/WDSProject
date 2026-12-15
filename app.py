@@ -1502,7 +1502,7 @@ def main() -> None:
     def _season_format(y: int) -> str:
         if config.is_train_year(y):
             return f"{y} (Training data)"
-        return f"{y} (Eval)"
+        return f"{y} (Test data)"
 
     saved_year = st.session_state.get("selected_season_year")
     if saved_year in available_years:

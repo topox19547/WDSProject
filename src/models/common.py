@@ -143,7 +143,7 @@ def compute_causal_circuit_pit_loss(
     default_pit_loss_sec: float = DEFAULT_PIT_LOSS_SEC,
     shrinkage_k: float = TRACK_SHRINKAGE_K,
 ) -> pd.Series:
-    """Compute strictly lagged (shift-1) Empirical Bayes circuit pit-lane time loss directly from cleaned laps."""
+    """Compute strictly lagged (shift-1) Empirical Bayes circuit pit-lane time loss from paired green-flag pit stops."""
     races_ord = races.sort_values(["year", "round", "session_key"], kind="mergesort").reset_index(drop=True)
     race_keys = set(races_ord["session_key"])
 
@@ -153,16 +153,25 @@ def compute_causal_circuit_pit_loss(
 
     laps_r["lap_number"] = pd.to_numeric(laps_r["lap"], errors="coerce")
     laps_r["lap_duration"] = pd.to_numeric(laps_r["lap_time_ns"], errors="coerce").astype(float) / 1e9
-    is_red = (
-        laps_r["track_status"].fillna("").astype(str).str.contains("5|RED", case=False, regex=True)
-        if "track_status" in laps_r.columns
-        else pd.Series(False, index=laps_r.index)
-    )
-    is_out = laps_r["pit_out_ns"].notna() & (laps_r["lap_number"] > 1) & (~is_red)
-    is_in = laps_r["pit_in_ns"].notna() & (laps_r["lap_number"] >= 1) & (~is_red)
-    laps_r["is_pit_lap"] = is_in | is_out
+    if "track_status" in laps_r.columns:
+        ts_str = laps_r["track_status"].fillna("").astype(str)
+        laps_r["is_red"] = ts_str.str.contains("5|RED", case=False, regex=True)
+        laps_r["is_neut"] = ts_str.str.contains("4|6|7|SC|VSC", case=False, regex=True)
+    else:
+        laps_r["is_red"] = False
+        laps_r["is_neut"] = False
 
-    clean_mask = (~laps_r["is_pit_lap"]) & (laps_r["lap_number"] > 1) & laps_r["lap_duration"].notna()
+    laps_r["is_out"] = laps_r["pit_out_ns"].notna() & (laps_r["lap_number"] > 1) & (~laps_r["is_red"])
+    laps_r["is_in"] = laps_r["pit_in_ns"].notna() & (laps_r["lap_number"] >= 1) & (~laps_r["is_red"])
+    laps_r["is_pit_lap"] = laps_r["is_in"] | laps_r["is_out"]
+
+    clean_mask = (
+        (~laps_r["is_pit_lap"])
+        & (~laps_r["is_red"])
+        & (~laps_r["is_neut"])
+        & (laps_r["lap_number"] > 1)
+        & laps_r["lap_duration"].notna()
+    )
     drv_med = (
         laps_r.loc[clean_mask]
         .groupby(["session_key", "driver_number"])["lap_duration"]
@@ -170,13 +179,36 @@ def compute_causal_circuit_pit_loss(
         .rename("_clean_pace")
     )
     laps_r = laps_r.merge(drv_med, on=["session_key", "driver_number"], how="left")
+    laps_r["excess_sec"] = laps_r["lap_duration"] - laps_r["_clean_pace"]
 
-    pit_laps = laps_r.loc[laps_r["is_pit_lap"] & laps_r["lap_duration"].notna()].copy()
-    pit_laps["excess_sec"] = pit_laps["lap_duration"] - pit_laps["_clean_pace"]
-    valid_pit = pit_laps.loc[(pit_laps["excess_sec"] > 5.0) & (pit_laps["excess_sec"] < 45.0)]
-    race_pit_loss = (
-        valid_pit.groupby("session_key")["excess_sec"].median().mul(2.0).rename("_race_pit_loss")
+    # Pair each pit-in lap with the immediately following pit-out lap under green-flag conditions
+    laps_r = laps_r.sort_values(["session_key", "driver_number", "lap_number"], kind="mergesort").reset_index(drop=True)
+    drv_grp = laps_r.groupby(["session_key", "driver_number"], sort=False)
+    next_lap = drv_grp["lap_number"].shift(-1)
+    next_out = drv_grp["is_out"].shift(-1).eq(True)
+    next_excess = drv_grp["excess_sec"].shift(-1)
+    next_non_green = drv_grp["is_neut"].shift(-1).eq(True) | drv_grp["is_red"].shift(-1).eq(True)
+
+    paired_mask = (
+        laps_r["is_in"]
+        & next_out
+        & (next_lap == laps_r["lap_number"] + 1)
+        & (~laps_r["is_neut"])
+        & (~next_non_green)
+        & laps_r["excess_sec"].notna()
+        & next_excess.notna()
     )
+    paired_loss = laps_r.loc[paired_mask, "excess_sec"] + next_excess.loc[paired_mask]
+    valid_stops = pd.DataFrame(
+        {
+            "session_key": laps_r.loc[paired_mask, "session_key"],
+            "pit_loss_sec": paired_loss,
+        }
+    )
+    valid_stops = valid_stops.loc[
+        (valid_stops["pit_loss_sec"] >= 10.0) & (valid_stops["pit_loss_sec"] <= 40.0)
+    ]
+    race_pit_loss = valid_stops.groupby("session_key")["pit_loss_sec"].median().rename("_race_pit_loss")
 
     races_ord["_race_pit_loss"] = races_ord["session_key"].map(race_pit_loss).astype(float)
     races_ord["_ck"] = canonical_circuit_key(races_ord)

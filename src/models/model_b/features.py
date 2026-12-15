@@ -31,7 +31,7 @@ from src.models.model_a_plus.features import (
 DEFAULT_DATA_DIR = DEFAULT_OUT_DIR
 DEFAULT_TRAIN_CACHE_PATH = config.DATASETS_DIR / f"model_b_train_{config.TRAIN_TAG}.parquet"
 # Bump when the feature pipeline changes so stale evaluation caches are never reused silently.
-EVAL_CACHE_VERSION = "v2"
+EVAL_CACHE_VERSION = "v3"
 
 WET_COMPOUNDS = {"INTERMEDIATE", "WET"}
 RED_FLAG_PIT_MAX_SEC = 90.0
@@ -666,6 +666,8 @@ def build_lap_by_lap_dataset(
 
     One code path for every season: the 2018-2024 export and the converted API seasons are read
     from the same cleaned parquet files. ``years=None`` builds the training window.
+    Circuit pit-lane time loss priors expand causally (shift-1) across all seasons up through
+    ``max(years)``, matching the pre-race feature chaining in ``model_a_plus``.
     """
     ensure_cleaned_data(data_dir)
     years = tuple(config.TRAIN_YEARS if years is None else years)
@@ -678,10 +680,11 @@ def build_lap_by_lap_dataset(
     weather = load_parquet_table(data_dir, "weather")
     race_control = load_parquet_table(data_dir, "race_control")
 
-    all_races = filter_sunday_races(sessions).copy()
+    prior_years = config.years_up_to(max(years)) if years else config.TRAIN_YEARS
+    history_races = filter_sunday_races(sessions, prior_years).copy()
     pit_loss_lookup = pd.Series(
-        compute_causal_circuit_pit_loss(all_races, laps).to_numpy(dtype=float),
-        index=all_races["session_key"],
+        compute_causal_circuit_pit_loss(history_races, laps).to_numpy(dtype=float),
+        index=history_races["session_key"],
     )
 
     races = filter_sunday_races(sessions, years).copy()

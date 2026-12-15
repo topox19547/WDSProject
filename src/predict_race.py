@@ -24,7 +24,6 @@ from src.models.common import (
     align_categories,
     enforce_podium_win_coherence,
     fill_unranked_positions,
-    merge_p1_with_ranker,
     normalize_race_probabilities,
     rank_scores_to_positions,
     standardize_constructor_id,
@@ -117,11 +116,9 @@ def predict_and_display(race_df: pd.DataFrame, bundle: dict, model_version: str)
         X = aligned[bundle["features"]]
         groups = aligned["session_key"]
         scores = bundle["ranker"].predict(X)
+        pred_pos = rank_scores_to_positions(groups, scores)
         win_probs = normalize_race_probabilities(
             groups, bundle["win_classifier"].predict_proba(X)[:, 1], target_sum=1.0
-        )
-        pred_pos = merge_p1_with_ranker(
-            groups, rank_scores_to_positions(groups, scores), win_probs
         )
         pod_probs = enforce_podium_win_coherence(
             groups,
