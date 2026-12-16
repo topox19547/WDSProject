@@ -733,7 +733,7 @@ def build_prediction_tower_html(
             act_in = row.get("laps_until_next_pit", np.nan)
             if has_fut and pd.notna(act_in) and np.isfinite(act_in):
                 act_lap = int(round(lap_num + float(act_in)))
-                hit_cls = "pit-act-hit" if (p_more >= 0.25 and abs(float(act_in) - est_pit) <= 3.0) else "pit-act-miss"
+                hit_cls = "pit-act-hit" if (p_more >= 0.25 and abs(float(act_in) - est_pit) <= 4.0) else "pit-act-miss"
                 act_pit_sub = f'<div class="pit-sub {hit_cls}">Act L{act_lap}</div>'
             else:
                 hit_cls = "pit-act-hit" if p_more < 0.25 else "pit-act-miss"
