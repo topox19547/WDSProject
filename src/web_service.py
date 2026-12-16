@@ -24,16 +24,24 @@ from src.models.common import (
     normalize_race_probabilities,
     rank_scores_to_positions,
 )
+from src.models.model_a.build_dataset import build_model_a_dataset
 from src.models.model_a.evaluate import DEFAULT_TEST_2025_PATH, fetch_season_dataset
-from src.models.model_a.train import DEFAULT_BUNDLE_PATH as MODEL_A_BUNDLE_PATH
-from src.models.model_a.train import DEFAULT_DATASET_PATH as MODEL_A_TRAIN_PATH
+from src.models.model_a.train import (
+    DEFAULT_BUNDLE_PATH as MODEL_A_BUNDLE_PATH,
+    DEFAULT_DATASET_PATH as MODEL_A_TRAIN_PATH,
+    fit_and_save_bundle as fit_and_save_model_a_bundle,
+    load_dataset as load_model_a_dataset,
+)
 from src.models.model_a_plus.features import (
     DEFAULT_TRAIN_CACHE_PATH as MODEL_A_PLUS_TRAIN_PATH,
     build_eval_year_dataset as build_model_a_plus_eval_year,
+    build_or_load_train_dataset as build_or_load_model_a_plus_train,
 )
 from src.models.model_a_plus.model import (
     DEFAULT_BUNDLE_PATH as MODEL_A_PLUS_BUNDLE_PATH,
+    fit_plus_models,
     predict_plus,
+    save_plus_bundle,
 )
 from src.models.model_b.features import (
     DEFAULT_TRAIN_CACHE_PATH as MODEL_B_TRAIN_PATH,
@@ -42,7 +50,9 @@ from src.models.model_b.features import (
 )
 from src.models.model_b.model import (
     DEFAULT_BUNDLE_PATH as MODEL_B_BUNDLE_PATH,
+    fit_model_b,
     predict_model_b,
+    save_model_b_bundle,
 )
 from src.models.model_c.features import (
     DEFAULT_MASTER_CACHE_PATH as MODEL_C_MASTER_PATH,
@@ -163,16 +173,43 @@ def load_model_a_year(year: int, version: str) -> pd.DataFrame:
     return fetch_season_dataset(year, cache_path)
 
 
-def load_static_bundle(model_version: str) -> dict[str, Any]:
+def load_static_bundle(model_version: str, auto_train: bool = True) -> dict[str, Any]:
+    """Load a static model bundle (A, A+, or B), training and caching it automatically if missing."""
     path_map = {
         "a": MODEL_A_BUNDLE_PATH,
         "a+": MODEL_A_PLUS_BUNDLE_PATH,
         "b": MODEL_B_BUNDLE_PATH,
     }
     path = path_map[model_version]
-    if not path.is_file():
+    if path.is_file():
+        return joblib.load(path)
+    if not auto_train:
         raise FileNotFoundError(f"Model bundle not found: {path}")
-    return joblib.load(path)
+
+    ensure_cleaned_data(DEFAULT_OUT_DIR)
+    if model_version == "b":
+        df_train = build_or_load_model_b_train(
+            data_dir=DEFAULT_OUT_DIR,
+            cache_path=MODEL_B_TRAIN_PATH,
+        )
+        bundle = fit_model_b(df_train)
+        save_model_b_bundle(bundle, path)
+        return bundle
+    if model_version == "a+":
+        df_train = build_or_load_model_a_plus_train(
+            DEFAULT_OUT_DIR,
+            MODEL_A_PLUS_TRAIN_PATH,
+        )
+        models = fit_plus_models(df_train)
+        save_plus_bundle(df_train, models, path)
+        return joblib.load(path)
+    if model_version == "a":
+        if not MODEL_A_TRAIN_PATH.is_file():
+            build_model_a_dataset(DEFAULT_OUT_DIR, MODEL_A_TRAIN_PATH)
+        df_train = load_model_a_dataset(MODEL_A_TRAIN_PATH)
+        fit_and_save_model_a_bundle(df_train, path, metrics={})
+        return joblib.load(path)
+    raise ValueError(f"Unsupported model version: {model_version}")
 
 
 def list_races_in_df(df: pd.DataFrame) -> list[dict[str, Any]]:

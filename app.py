@@ -433,7 +433,7 @@ def cached_model_a_year(year: int, version: str) -> pd.DataFrame:
     return load_model_a_year(year, version)
 
 
-@st.cache_resource(show_spinner="Loading model bundle...")
+@st.cache_resource(show_spinner="Loading model bundle (training automatically on first run if needed)...")
 def cached_static_bundle(model_version: str) -> dict[str, Any]:
     return load_static_bundle(model_version)
 
