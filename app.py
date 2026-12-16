@@ -57,9 +57,12 @@ st.set_page_config(
 CUSTOM_CSS = """
 <style>
     .block-container {
-        padding-top: 1.2rem;
+        padding-top: 3.75rem;
         padding-bottom: 2rem;
         max-width: 1480px;
+    }
+    header[data-testid="stHeader"] {
+        background: transparent;
     }
 
     /* Race Banner */
